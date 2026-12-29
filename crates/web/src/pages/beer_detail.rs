@@ -1,131 +1,149 @@
-use crate::components::score_badge::ScoreBadge;
+use super::beer_list::{Beer, last_tasting, list_url, page_number, query_encode};
 use leptos::prelude::*;
+use leptos_router::hooks::use_query_map;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 struct BeerDetail {
-    brewery_id: String,
-    name: String,
-    style: Option<String>,
-    abv: Option<f64>,
+    #[serde(flatten)]
+    beer: Beer,
     description: Option<String>,
     average_score: Option<f64>,
     rating_count: i64,
-    total_tastings: Option<i64>,
+    total_tastings: i64,
+    brewery_city: Option<String>,
+    brewery_country: Option<String>,
 }
-#[derive(Debug, Clone, Deserialize)]
-struct BreweryInfo {
-    name: String,
-    country: Option<String>,
-    city: Option<String>,
+
+impl BeerDetail {
+    fn community(&self) -> String {
+        let Some(average) = self.average_score else {
+            return "Ingen vurderingar enno".to_owned();
+        };
+        let people = if self.rating_count == 1 {
+            "person"
+        } else {
+            "personar"
+        };
+        let tastings = if self.total_tastings == 1 {
+            "smaking"
+        } else {
+            "smakingar"
+        };
+        format!(
+            "{average:.1} av 10 · {} {people} · {} {tastings}",
+            self.rating_count, self.total_tastings
+        )
+        .replace('.', ",")
+    }
+
+    fn origin(&self) -> String {
+        [
+            Some(&self.beer.brewery_name),
+            self.brewery_city.as_ref(),
+            self.brewery_country.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
 }
 
 #[component]
-pub fn BeerDetailPage(
-    beer_id: String,
-    token: ReadSignal<Option<String>>,
-    on_back: impl Fn() + Send + Sync + 'static,
-) -> impl IntoView {
-    let _ = on_back;
-    let (refresh, set_refresh) = signal(0u32);
-    let fetch_id = beer_id.clone();
+pub fn BeerDetailPage(beer_id: String, token: ReadSignal<Option<String>>) -> impl IntoView {
+    let query = use_query_map();
+    let back = move || {
+        query.with(|q| {
+            list_url(
+                "/beers",
+                "q",
+                &q.get("q").unwrap_or_default(),
+                page_number(q.get("page")),
+            )
+        })
+    };
+    let id = query_encode(&beer_id);
+    let tasting = format!("/tastings/new?beer={id}");
+    let login = format!("/login?next={}", query_encode(&format!("/beers/{id}")));
     let detail = LocalResource::new(move || {
-        refresh.get();
-        let id = fetch_id.clone();
-        async move { fetch_beer_with_brewery(&id).await }
+        let url = format!("/api/beers/{id}");
+        async move {
+            let response = gloo_net::http::Request::get(&url)
+                .send()
+                .await
+                .map_err(|_| "Ingen kontakt med tenaren.")?;
+            if !response.ok() {
+                return Err("Fann ikkje ølet.");
+            }
+            response
+                .json::<BeerDetail>()
+                .await
+                .map_err(|_| "Fekk ikkje lese ølet.")
+        }
     });
-    let tasting_url = format!("/tastings/new?beer={beer_id}");
-    let history_url = format!("/tastings?beer={beer_id}");
-    let login_url = format!(
-        "/login?next={}",
-        super::beer_list::query_encode(&tasting_url)
-    );
     view! {
-        <div class="page beer-detail">
-            <a class="back-link" href="/beers">"Back to beers"</a>
-            <Suspense fallback=move || view! { <p role="status">"Loading beer…"</p> }>
-                {move || detail.get().map(|result| match &*result {
-                    Ok((beer, brewery)) => view! {
-                        <article class="detail-card">
-                            <h2>{beer.name.clone()}</h2>
-                            <p class="brewery-info">"by "<strong>{brewery.name.clone()}</strong>
-                                {brewery.city.as_ref().map(|city| format!(", {city}"))}
-                                {brewery.country.as_ref().map(|country| format!(" ({country})"))}
-                            </p>
-                            <div class="beer-meta">
-                                {beer.style.clone().map(|style| view! { <span class="style">{style}</span> })}
-                                {beer.abv.map(|abv| view! { <span class="abv">{format!("{abv:.1}% ABV")}</span> })}
-                            </div>
-                            {beer.description.clone().map(|description| view! { <p class="description">{description}</p> })}
-                            <div class="aggregate-score">
-                                {beer.average_score.map(|average| view! {
-                                    <ScoreBadge score=average.round() as i32 />
-                                    <span>{format!("{average:.1}/10 average")}</span>
-                                })}
-                                <span>{format!("{} tasters / {} tastings", beer.rating_count, beer.total_tastings.unwrap_or(beer.rating_count))}</span>
-                                {beer.average_score.is_none().then(|| view! { <p>"No scores yet. Record the first tasting."</p> })}
-                            </div>
-                        </article>
-                    }.into_any(),
-                    Err(error) => view! { <div><p class="error" role="alert">{error.clone()}</p><button on:click=move |_| set_refresh.update(|n| *n += 1)>"Retry"</button></div> }.into_any(),
+        <div class="page journey" lang="nn">
+            <a class="back-link" href=back>"← Finn øl"</a>
+            <Suspense fallback=move || view!{<p role="status">"Hentar øl …"</p>}>
+                {move || detail.get().map(|result|match &*result {
+                    Ok(row)=>{
+                        let login = login.clone();
+                        let beer = &row.beer;
+                        let history = format!("/tastings?beer={}",beer.id);
+                        let id = beer.id.clone();
+                        view!{
+                            <article class="beer-info">
+                                <span class="eyebrow">{row.origin()}</span>
+                                <h1>{beer.name.clone()}</h1>
+                                <p>{beer.description()}</p>
+                            </article>
+                            {move || if let Some(auth)=token.get(){
+                                view!{
+                                    <PersonalHistory auth=auth beer=id.clone() />
+                                    <a class="history-link" href=history.clone()>"Alle smakingane mine av dette ølet →"</a>
+                                }.into_any()
+                            }else{view!{<a href=login.clone()>"Logg inn for å sjå dine smakingar"</a>}.into_any()}}
+                            <section class="community">
+                                <h2>"Fellessnitt"</h2>
+                                <p>{row.community()}</p>
+                                <small>"Siste poeng frå kvar person tel."</small>
+                            </section>
+                            {row.description.clone().map(|text|view!{<p>{text}</p>})}
+                            <a class="btn-primary register-this" href=tasting.clone()>"＋ Registrer smaking"</a>
+                        }.into_any()
+                    },
+                    Err(message)=>view!{<p role="alert">{*message}</p><button on:click=move |_|detail.refetch()>"Prøv igjen"</button>}.into_any()
                 })}
             </Suspense>
-            <div class="rate-section">
-                <h3>"Your tastings"</h3>
-                <div class="detail-actions">
-                    <a class="btn-primary" href=tasting_url>"Record a tasting"</a>
-                    <a href=history_url>"View my tastings of this beer"</a>
-                </div>
-                <Show when=move || token.get().is_none()>
-                    <p class="login-prompt"><a href=login_url.clone()>"Log in to save a tasting"</a></p>
-                </Show>
-            </div>
         </div>
     }
 }
-async fn fetch_beer_with_brewery(id: &str) -> Result<(BeerDetail, BreweryInfo), String> {
-    let resp = gloo_net::http::Request::get(&format!("/api/beers/{id}"))
-        .send()
-        .await
-        .map_err(|e| format!("Network error: {e}"))?;
 
-    if !resp.ok() {
-        return Err("Beer not found".to_string());
+#[component]
+fn PersonalHistory(auth: String, beer: String) -> impl IntoView {
+    let own = LocalResource::new(move || {
+        let (auth, beer) = (auth.clone(), beer.clone());
+        async move { last_tasting(&auth, Some(&beer)).await }
+    });
+    view! {
+        <section class="personal">
+            <Suspense fallback=move || view!{<p role="status">"Hentar di siste smaking …"</p>}>
+                {move || own.get().map(|value| match &*value {
+                    Ok(Some(last))=>{
+                        let date = js_sys::Date::new(&last.tasted_at.clone().into()).to_locale_date_string("nn-NO",&wasm_bindgen::JsValue::UNDEFINED);
+                        view!{
+                            <h2>"Du sist"<crate::components::score_badge::ScoreBadge score=last.score/></h2>
+                            <p>{String::from(date)}{last.location_name.as_ref().map(|n|format!(" · {n}"))}</p>
+                            {last.notes.clone().map(|note|view!{<blockquote>{note}</blockquote>})}
+                        }.into_any()
+                    },
+                    Ok(None)=>view!{<h2>"Ikkje smakt"</h2><p>"Du har ingen smakingar av dette ølet enno."</p>}.into_any(),
+                    Err(())=>view!{<p role="alert">"Fekk ikkje henta smakingane dine."</p><button on:click=move |_|own.refetch()>"Prøv igjen"</button>}.into_any()
+                })}
+            </Suspense>
+        </section>
     }
-
-    let mut beer: BeerDetail = resp.json().await.map_err(|e| format!("Parse error: {e}"))?;
-
-    // Fetch tastings aggregate
-    if let Ok(agg_resp) = gloo_net::http::Request::get(&format!("/api/beers/{id}/tastings"))
-        .send()
-        .await
-    {
-        if agg_resp.ok() {
-            if let Ok(agg) = agg_resp.json::<serde_json::Value>().await {
-                beer.average_score = agg["average_score"].as_f64();
-                beer.rating_count = agg["unique_tasters"].as_i64().unwrap_or(0);
-                beer.total_tastings = agg["total_tastings"].as_i64();
-            }
-        }
-    }
-
-    let brewery_resp = gloo_net::http::Request::get(&format!("/api/breweries/{}", beer.brewery_id))
-        .send()
-        .await
-        .map_err(|e| format!("Network error: {e}"))?;
-
-    let brewery: BreweryInfo = if brewery_resp.ok() {
-        brewery_resp
-            .json()
-            .await
-            .map_err(|e| format!("Parse error: {e}"))?
-    } else {
-        BreweryInfo {
-            name: "Unknown".to_string(),
-            country: None,
-            city: None,
-        }
-    };
-
-    Ok((beer, brewery))
 }

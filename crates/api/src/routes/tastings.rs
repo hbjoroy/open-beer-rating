@@ -13,6 +13,7 @@ use open_tappd_domain::{crypto, validation};
 
 #[derive(Debug, Deserialize)]
 pub struct CreateTastingRequest {
+    pub submission_id: Option<Uuid>,
     pub beer_id: Uuid,
     pub score: i32,
     pub serving_style: Option<ServingStyle>,
@@ -139,8 +140,45 @@ pub async fn create_tasting(
         req.location_id,
         req.session_id,
         tasted_at,
+        req.submission_id,
     )
     .await?;
+
+    let Some(row) = row else {
+        let conflict = || {
+            ApiError::Conflict("This submission has already been used. Check your diary.".into())
+        };
+        let id = req.submission_id.ok_or_else(conflict)?;
+        let saved = db::tastings::find_submission(&state.pool, auth.user_id, id)
+            .await?
+            .ok_or_else(conflict)?;
+        let saved_notes = saved
+            .notes_encrypted
+            .as_deref()
+            .map(|bytes| crypto::decrypt_field(bytes, &state.encryption_key))
+            .transpose()?;
+        if saved.beer_id != req.beer_id
+            || saved.score != req.score
+            || saved.location_id != req.location_id
+            || saved.session_id != req.session_id
+            || saved.serving_style != req.serving_style
+            || saved_notes != req.notes
+            || req
+                .tasted_at
+                .is_some_and(|time| time.timestamp_micros() != saved.tasted_at.timestamp_micros())
+        {
+            return Err(conflict());
+        }
+        return Ok((
+            axum::http::StatusCode::OK,
+            Json(TastingCreatedResponse {
+                id: saved.id,
+                beer_id: saved.beer_id,
+                score: saved.score,
+                message: "Tasting already recorded".into(),
+            }),
+        ));
+    };
 
     // Evaluate badges after tasting
     if let Err(error) = crate::routes::badges::evaluate_badges(&state.pool, auth.user_id).await {
@@ -158,12 +196,28 @@ pub async fn create_tasting(
     ))
 }
 
+const PRIVATE: [(axum::http::HeaderName, &str); 1] =
+    [(axum::http::header::CACHE_CONTROL, "private, no-store")];
+
+/// One private lookup per catalogue page. Never include notes or places.
+pub async fn latest_scores(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(ids): Json<Vec<Uuid>>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    if ids.len() > 100 {
+        return Err(ApiError::Validation("At most 100 beers per lookup".into()));
+    }
+    let scores = db::tastings::latest_scores(&state.pool, auth.user_id, &ids).await?;
+    Ok((PRIVATE, Json(scores)))
+}
+
 /// GET /api/tastings — list own tastings (authenticated)
 pub async fn list_my_tastings(
     State(state): State<AppState>,
     auth: AuthUser,
     Query(params): Query<PaginationParams>,
-) -> Result<Json<Vec<TastingResponse>>, ApiError> {
+) -> Result<impl axum::response::IntoResponse, ApiError> {
     let limit = params.limit.unwrap_or(20).clamp(1, 100);
     let offset = params.offset.unwrap_or(0).max(0);
 
@@ -192,7 +246,7 @@ pub async fn list_my_tastings(
         });
     }
 
-    Ok(Json(results))
+    Ok((PRIVATE, Json(results)))
 }
 
 /// GET /api/tastings/:id — get specific tasting (own only)

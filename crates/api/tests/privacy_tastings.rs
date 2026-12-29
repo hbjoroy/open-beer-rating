@@ -1357,3 +1357,185 @@ async fn heic_upload_produces_private_jpeg_variants(pool: PgPool) {
         assert!(!bytes.windows(4).any(|part| part == b"Exif"));
     }
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires dedicated PostgreSQL test server"]
+async fn catalog_search_distinguishes_breweries_and_treats_wildcards_literally(pool: PgPool) {
+    let app = app(pool.clone());
+    let a = beer(&pool).await;
+    let (_, token, _) = user(&app, "finder").await;
+    let brewery: Uuid =
+        sqlx::query_scalar("INSERT INTO breweries(name) VALUES ('Fjord Øl') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (status, b) = request(
+        &app,
+        "POST",
+        "/api/beers",
+        Some(&token),
+        json!({"name":"Regression beer","style":"Red IPA","brewery_id":brewery}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{b}");
+    assert_eq!(b["brewery_name"], "Fjord Øl");
+    let (_, list) = request(
+        &app,
+        "GET",
+        "/api/beers?search=regression%20IPA",
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == json!(a) && r["brewery_name"] == "Regression brewery")
+    );
+    let (_, list) = request(
+        &app,
+        "GET",
+        "/api/beers?search=RED%20%20beer%20%C3%B8l",
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list, json!([b]));
+    let (_, list) = request(&app, "GET", "/api/beers?search=%25", None, Value::Null).await;
+    assert_eq!(list, json!([]));
+    let (_, detail) = request(&app, "GET", &format!("/api/beers/{a}"), None, Value::Null).await;
+    assert_eq!(detail["brewery_name"], "Regression brewery");
+    assert_eq!(detail["total_tastings"], 0);
+    assert!(detail["brewery_city"].is_null());
+    assert!(detail.get("notes").is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires dedicated PostgreSQL test server"]
+async fn personal_scores_match_diary_even_after_changes_and_never_leak(pool: PgPool) {
+    let app = app(pool.clone());
+    let (_, a, _) = user(&app, "rater").await;
+    let (_, b, _) = user(&app, "someone").await;
+    let id = beer(&pool).await;
+    let path = "/api/users/me/latest-scores";
+    let ids = json!([id, id, Uuid::new_v4()]);
+    assert_eq!(
+        request(&app, "POST", path, None, ids.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&app, "POST", path, Some(&a), json!(vec![id; 101]))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        request(&app, "POST", path, Some(&a), json!([])).await.1,
+        json!([])
+    );
+    for (method, endpoint, body) in [
+        ("GET", "/api/tastings?limit=1", Value::Null),
+        ("POST", path, ids.clone()),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(endpoint)
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {a}"))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
+    }
+    let latest = tasting(&app, &a, id, None, None, 0, "2025-01-03T12:00:00Z").await;
+    tasting(&app, &a, id, None, None, 8, "2025-01-01T12:00:00Z").await;
+    assert_eq!(
+        request(&app, "POST", path, Some(&b), ids.clone()).await.1,
+        json!([])
+    );
+    tasting(&app, &b, id, None, None, 10, "2025-01-04T12:00:00Z").await;
+    let url = format!("/api/tastings/{}", latest["id"].as_str().unwrap());
+    for score in [0, 5, 8] {
+        let (status, scores) = request(&app, "POST", path, Some(&a), ids.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(scores, json!([{"beer_id":id,"score":score}]));
+        let (_, diary) = request(
+            &app,
+            "GET",
+            &format!("/api/tastings?beer_id={id}&limit=1"),
+            Some(&a),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(diary[0]["score"], score);
+        match score {
+            0 => assert!(
+                request(&app, "PUT", &url, Some(&a), json!({"score":5}))
+                    .await
+                    .0
+                    .is_success()
+            ),
+            5 => assert!(
+                request(&app, "DELETE", &url, Some(&a), Value::Null)
+                    .await
+                    .0
+                    .is_success()
+            ),
+            _ => (),
+        }
+    }
+    tasting(&app, &a, id, None, None, 6, "2025-01-01T12:00:00Z").await;
+    sqlx::query("UPDATE tastings SET created_at=tasted_at WHERE beer_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, tied) = request(&app, "POST", path, Some(&a), ids.clone()).await;
+    let (_, diary) = request(&app, "GET", "/api/tastings?limit=1", Some(&a), Value::Null).await;
+    assert_eq!(tied[0]["score"], diary[0]["score"]);
+    assert_eq!(
+        request(&app, "POST", path, Some(&b), ids).await.1,
+        json!([{"beer_id":id,"score":10}])
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires dedicated PostgreSQL test server"]
+async fn interrupted_submissions_are_account_scoped_and_retry_safe(pool: PgPool) {
+    let app = app(pool.clone());
+    let (_, a, _) = user(&app, "regular").await;
+    let (_, b, _) = user(&app, "visitor").await;
+    let id = beer(&pool).await;
+    let path = "/api/tastings";
+    let mut data = json!({"submission_id":Uuid::new_v4(),"beer_id":id,"score":8,"notes":"Aroma"});
+    let (one, two) = tokio::join!(
+        request(&app, "POST", path, Some(&a), data.clone()),
+        request(&app, "POST", path, Some(&a), data.clone())
+    );
+    assert_eq!(one.1["id"], two.1["id"]);
+    assert!(matches!(
+        (one.0, two.0),
+        (StatusCode::CREATED, StatusCode::OK) | (StatusCode::OK, StatusCode::CREATED)
+    ));
+    let (status, retry) = request(&app, "POST", path, Some(&a), data.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(retry["id"], one.1["id"]);
+    let (status, other) = request(&app, "POST", path, Some(&b), data.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_ne!(other["id"], one.1["id"]);
+    data["notes"] = json!("Changed note");
+    assert_eq!(
+        request(&app, "POST", path, Some(&a), data.clone()).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, diary) = request(&app, "GET", path, Some(&a), Value::Null).await;
+    assert_eq!(diary.as_array().unwrap().len(), 1);
+    assert_eq!(diary[0]["notes"], "Aroma");
+    data["submission_id"] = json!(Uuid::new_v4());
+    assert_eq!(
+        request(&app, "POST", path, Some(&a), data).await.0,
+        StatusCode::CREATED
+    );
+}

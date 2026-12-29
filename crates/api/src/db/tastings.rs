@@ -54,11 +54,13 @@ pub async fn create_tasting(
     location_id: Option<Uuid>,
     session_id: Option<Uuid>,
     tasted_at: DateTime<Utc>,
-) -> Result<TastingRow, sqlx::Error> {
+    submission_id: Option<Uuid>,
+) -> Result<Option<TastingRow>, sqlx::Error> {
     sqlx::query_as::<_, TastingRow>(
         r#"
-        INSERT INTO tastings (user_id, beer_id, score, serving_style, notes_encrypted, location_id, session_id, tasted_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO tastings (user_id, beer_id, score, serving_style, notes_encrypted, location_id, session_id, tasted_at, submission_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        ON CONFLICT (user_id, submission_id) WHERE submission_id IS NOT NULL DO NOTHING
         RETURNING id, user_id, beer_id, score, serving_style, notes_encrypted, location_id, session_id,
                   tasted_at, created_at, updated_at, false AS has_photo
         "#,
@@ -71,7 +73,26 @@ pub async fn create_tasting(
     .bind(location_id)
     .bind(session_id)
     .bind(tasted_at)
-    .fetch_one(pool)
+    .bind(submission_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Fetch in a separate statement so a concurrent committed winner is visible.
+pub async fn find_submission(
+    pool: &PgPool,
+    user: Uuid,
+    submission: Uuid,
+) -> Result<Option<TastingRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, user_id, beer_id, score, serving_style, notes_encrypted,
+                location_id, session_id, tasted_at, created_at, updated_at,
+                EXISTS (SELECT 1 FROM tasting_photos p WHERE p.tasting_id = tastings.id) AS has_photo
+         FROM tastings WHERE user_id = $1 AND submission_id = $2",
+    )
+    .bind(user)
+    .bind(submission)
+    .fetch_optional(pool)
     .await
 }
 
@@ -276,4 +297,27 @@ pub async fn max_tastings_same_brewery(pool: &PgPool, user_id: Uuid) -> Result<i
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| r.0).unwrap_or(0))
+}
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct LatestScore {
+    beer_id: Uuid,
+    score: i32,
+}
+
+/// Use the same total order as the diary, including imported ties.
+pub async fn latest_scores(
+    pool: &PgPool,
+    owner: Uuid,
+    beers: &[Uuid],
+) -> Result<Vec<LatestScore>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT DISTINCT ON (beer_id) beer_id, score FROM tastings
+         WHERE user_id = $1 AND beer_id = ANY($2)
+         ORDER BY beer_id, tasted_at DESC, created_at DESC, id DESC",
+    )
+    .bind(owner)
+    .bind(beers)
+    .fetch_all(pool)
+    .await
 }

@@ -107,7 +107,7 @@ pub fn SessionBrowserPage(
                         name: session.name.clone(),
                     }));
                     set_success.set(Some(format!(
-                        "Joined {}. New tastings will use this session.",
+                        "Joined {}. You can choose this group when saving a tasting.",
                         session.name
                     )));
                     set_invitation.set(Some(session.join_code));
@@ -168,7 +168,7 @@ pub fn SessionBrowserPage(
             } else {
                 view! {
                     {move || active_session.get().map(|session| view! {
-                        <div class="active-session-banner">"Selected for new tastings: "<strong>{session.name}</strong>
+                        <div class="active-session-banner">"Suggested group: "<strong>{session.name}</strong>
                             <button type="button" on:click=move |_| set_active_session.set(None)>"Use no session"</button>
                         </div>
                     })}
@@ -352,7 +352,7 @@ fn SessionCard(
             {move || error.get().map(|message| view! { <p role="alert" class="error">{message}</p> })}
             {session.ended_at.is_none().then(|| view! {
                 <button type="button" disabled=move || pending.get() on:click=on_select>
-                    {move || if active_session.get().is_some_and(|selected| row.with_value(|row| selected.id == row.id)) { "Selected for new tastings" } else { "Use for new tastings" }}
+                    {move || if active_session.get().is_some_and(|selected| row.with_value(|row| selected.id == row.id)) { "Suggested group" } else { "Suggest this group" }}
                 </button>
             })}
             <Show when=move || !creator.get()>

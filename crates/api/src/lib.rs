@@ -50,6 +50,7 @@ pub fn create_router(state: state::AppState) -> Router {
         .route("/api/beers/{id}/ratings", post(routes::ratings::rate_beer))
         .route("/api/beers/{id}/ratings", get(routes::ratings::get_beer_ratings))
         .route("/api/users/me/ratings", get(routes::ratings::get_my_ratings))
+        .route("/api/users/me/latest-scores", post(routes::tastings::latest_scores))
         // Tastings (replaces ratings)
         .route("/api/tastings", post(routes::tastings::create_tasting))
         .route("/api/tastings", get(routes::tastings::list_my_tastings))

@@ -6,6 +6,9 @@ use uuid::Uuid;
 pub struct BeerRow {
     pub id: Uuid,
     pub brewery_id: Uuid,
+    pub brewery_name: String,
+    pub brewery_city: Option<String>,
+    pub brewery_country: Option<String>,
     pub name: String,
     pub style: Option<String>,
     pub abv: Option<f64>,
@@ -23,9 +26,13 @@ pub async fn create_beer(
 ) -> Result<BeerRow, sqlx::Error> {
     sqlx::query_as::<_, BeerRow>(
         r#"
-        INSERT INTO beers (brewery_id, name, style, abv, description)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING id, brewery_id, name, style, abv, description, created_at
+        WITH inserted AS (
+            INSERT INTO beers (brewery_id, name, style, abv, description)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING *
+        )
+        SELECT b.*, br.name AS brewery_name, br.city AS brewery_city, br.country AS brewery_country
+        FROM inserted b JOIN breweries br ON br.id = b.brewery_id
         "#,
     )
     .bind(brewery_id)
@@ -47,18 +54,27 @@ pub async fn list_beers(
 ) -> Result<Vec<BeerRow>, sqlx::Error> {
     sqlx::query_as::<_, BeerRow>(
         r#"
-        SELECT b.id, b.brewery_id, b.name, b.style, b.abv, b.description, b.created_at
+        SELECT b.id, b.brewery_id, br.name AS brewery_name, br.city AS brewery_city,
+               br.country AS brewery_country, b.name, b.style, b.abv, b.description, b.created_at
         FROM beers b JOIN breweries br ON br.id = b.brewery_id
         WHERE ($1::uuid IS NULL OR b.brewery_id = $1)
           AND ($2::text IS NULL OR b.style ILIKE $2)
-          AND ($3::text IS NULL OR b.name ILIKE '%' || $3 || '%' OR br.name ILIKE '%' || $3 || '%')
+          AND NOT EXISTS (
+              SELECT FROM unnest($3::text[]) AS terms(term)
+              WHERE strpos(lower(concat_ws(' ', b.name, br.name, b.style)), lower(term)) = 0
+          )
         ORDER BY b.name, b.id
         LIMIT $4 OFFSET $5
         "#,
     )
     .bind(brewery_id)
     .bind(style)
-    .bind(search)
+    .bind(
+        search
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+    )
     .bind(limit)
     .bind(offset)
     .fetch_all(pool)
@@ -67,7 +83,9 @@ pub async fn list_beers(
 
 pub async fn get_beer(pool: &PgPool, id: Uuid) -> Result<Option<BeerRow>, sqlx::Error> {
     sqlx::query_as::<_, BeerRow>(
-        "SELECT id, brewery_id, name, style, abv, description, created_at FROM beers WHERE id = $1",
+        "SELECT b.id, b.brewery_id, br.name AS brewery_name, br.city AS brewery_city,
+               br.country AS brewery_country, b.name, b.style, b.abv, b.description, b.created_at
+         FROM beers b JOIN breweries br ON br.id = b.brewery_id WHERE b.id = $1",
     )
     .bind(id)
     .fetch_optional(pool)

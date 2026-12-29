@@ -1,4 +1,5 @@
 use super::add_beer::validate_beer_fields;
+use super::beer_list::{Beer, Catalog, last_tasting};
 use crate::components::photo::{AuthenticatedPhoto, ObjectUrl};
 use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_query_map};
@@ -6,19 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use wasm_bindgen_futures::JsFuture;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct BeerSearchResult {
-    id: String,
-    name: String,
-    style: Option<String>,
-    abv: Option<f64>,
-}
-
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 struct TastingCreated {
     id: String,
-    score: i32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,54 +22,36 @@ struct LocationItem {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-struct SessionItem {
-    id: String,
-    name: String,
-    join_code: String,
-    ended_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 struct BreweryOption {
     id: String,
     name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct CreatedBeerResponse {
-    id: String,
-    name: String,
-}
-
 const SERVING_STYLES: &[(&str, &str)] = &[
-    ("draft", "🍺 Draft"),
-    ("bottle", "🍾 Bottle"),
-    ("can", "🥫 Can"),
-    ("cask", "🪵 Cask"),
+    ("draft", "Fat"),
+    ("bottle", "Flaske"),
+    ("can", "Boks"),
+    ("cask", "Cask"),
     ("crowler", "Crowler"),
     ("growler", "Growler"),
-    ("nitro", "☁️ Nitro"),
-    ("taster", "Taster"),
-    ("other", "Other"),
+    ("nitro", "Nitro"),
+    ("taster", "Smaksprøve"),
+    ("other", "Anna"),
 ];
 
 #[component]
 pub fn RateBeerPage(
     token: ReadSignal<Option<String>>,
     active_session: ReadSignal<Option<ActiveSession>>,
-    set_active_session: WriteSignal<Option<ActiveSession>>,
 ) -> impl IntoView {
     let (search_query, set_search_query) = signal(String::new());
-    let (search_results, set_search_results) = signal(Vec::<BeerSearchResult>::new());
-    let (selected_beer, set_selected_beer) = signal(Option::<BeerSearchResult>::None);
+    let (selected_beer, set_selected_beer) = signal(Option::<Beer>::None);
     let (selected_score, set_selected_score) = signal(Option::<i32>::None);
     let (selected_serving, set_selected_serving) = signal(Option::<String>::None);
     let (notes, set_notes) = signal(String::new());
     let (submitting, set_submitting) = signal(false);
     let (error, set_error) = signal(Option::<String>::None);
     let (success, set_success) = signal(Option::<String>::None);
-    let (searching, set_searching) = signal(false);
     // Raw photo bytes exist only in memory, never in a serialized draft.
     let (selected_photo, set_selected_photo) = signal(Option::<Arc<SelectedPhoto>>::None);
     let (reading_photo, set_reading_photo) = signal(false);
@@ -87,18 +60,38 @@ pub fn RateBeerPage(
     let (photo_uploaded, set_photo_uploaded) = signal(false);
     let photo_generation = RwSignal::new(0_u64);
 
-    // Location state — restore last used
+    // The last location is a suggestion, never a default.
     let location_search = RwSignal::new(String::new());
     let location_request = RwSignal::new(0_u64);
     let location_loading = RwSignal::new(false);
+    let location_error = RwSignal::new(None::<String>);
     let (locations, set_locations) = signal(Vec::<LocationItem>::new());
     let (selected_location, set_selected_location) = signal(Option::<String>::None);
 
     // Session state
-    let (sessions, set_sessions) = signal(Vec::<SessionItem>::new());
-    let (show_create_session, set_show_create_session) = signal(false);
-    let (new_session_name, set_new_session_name) = signal(String::new());
-    let (creating_session, set_creating_session) = signal(false);
+    let (sessions, set_sessions) = signal(Vec::<ActiveSession>::new());
+    let group = RwSignal::new(None::<ActiveSession>);
+    let submission = RwSignal::new(uuid::Uuid::new_v4());
+    let pending = RwSignal::new(None::<Beer>);
+    let panel = RwSignal::new(None::<Panel>);
+    let last_place = RwSignal::new(None::<(String, String)>);
+    let group_error = RwSignal::new(false);
+    let loading_groups = RwSignal::new(false);
+    let reset_extras = move || {
+        submission.set(uuid::Uuid::new_v4());
+        set_selected_serving.set(None);
+        set_selected_location.set(None);
+        set_notes.set(String::new());
+        set_selected_score.set(None);
+        group.set(None);
+        panel.set(None);
+        location_search.set(String::new());
+        photo_generation.update(|n| *n += 1);
+        set_selected_photo.set(None);
+        set_photo_error.set(None);
+        set_reading_photo.set(false);
+        set_error.set(None);
+    };
 
     // Inline beer creation state
     let (show_quick_add, set_show_quick_add) = signal(false);
@@ -112,6 +105,18 @@ pub fn RateBeerPage(
     let (breweries, set_breweries) = signal(Vec::<BreweryOption>::new());
 
     let query = use_query_map();
+    let navigate = leptos_router::hooks::use_navigate();
+    let clear_link = Callback::new(move |()| {
+        if query.read_untracked().get("beer").is_some() {
+            navigate(
+                "/tastings/new",
+                leptos_router::NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
+        }
+    });
     let location = use_location();
     let (draft_key, set_draft_key) = signal(String::new());
     Effect::new(move |_| {
@@ -130,7 +135,6 @@ pub fn RateBeerPage(
         set_quick_brewery_name.set(draft.brewery_name);
         set_quick_style.set(draft.style);
         set_quick_abv.set(draft.abv);
-        set_search_results.set(Vec::new());
         set_success.set(None);
         set_error.set(None);
         set_submitting.set(false);
@@ -141,20 +145,27 @@ pub fn RateBeerPage(
         set_saved_tasting_id.set(None);
         set_photo_uploaded.set(false);
         set_adding_beer.set(false);
-        set_creating_session.set(false);
-        set_show_create_session.set(false);
-        set_new_session_name.set(String::new());
+        submission.set(draft.submission_id.unwrap_or_else(uuid::Uuid::new_v4));
+        group.set(draft.group);
+        pending.set(None);
+        panel.set(None);
+        location_search.set(String::new());
         set_draft_key.set(key);
     });
     Effect::new(move |_| {
         let key = draft_key.get();
-        if key.is_empty() || key != tasting_draft_key(token.get().as_deref()) {
+        if token.get().is_none()
+            || key.is_empty()
+            || key != tasting_draft_key(token.get().as_deref())
+        {
             return;
         }
         save_draft(
             &key,
             &TastingDraft {
                 search: search_query.get(),
+                group: group.get(),
+                submission_id: Some(submission.get()),
                 beer: selected_beer.get(),
                 score: selected_score.get(),
                 serving: selected_serving.get(),
@@ -172,19 +183,30 @@ pub fn RateBeerPage(
     });
     let (beer_request, set_beer_request) = signal(0_u64);
     let (loading_beer, set_loading_beer) = signal(false);
-    let previous_beer_query = StoredValue::new(Option::<String>::None);
-    Effect::new(move |_| {
-        let beer_id = query.read().get("beer");
-        let had_query = previous_beer_query.get_value().is_some();
-        previous_beer_query.set_value(beer_id.clone());
-        set_loading_beer.set(beer_id.is_some());
-        if beer_id.is_none() && had_query {
-            set_selected_beer.set(None);
+    let has_edits = move || {
+        selected_score.get_untracked().is_some()
+            || selected_location.get_untracked().is_some()
+            || selected_serving.get_untracked().is_some()
+            || !notes.get_untracked().is_empty()
+            || selected_photo.get_untracked().is_some()
+            || group.get_untracked().is_some()
+            || show_quick_add.get_untracked()
+    };
+    let choose = move |beer: Beer| {
+        if has_edits() && selected_beer.get_untracked().as_ref().map(|b| &b.id) != Some(&beer.id) {
+            pending.set(Some(beer));
+        } else {
+            window().scroll_to_with_x_and_y(0.0, 0.0);
+            set_selected_beer.set(Some(beer));
         }
+    };
+    Effect::new(move |_| {
+        let beer_id = token.get().and_then(|_| query.read().get("beer"));
         let generation = beer_request.get_untracked() + 1;
         set_beer_request.set(generation);
+        pending.set(None);
+        set_loading_beer.set(beer_id.is_some());
         if let Some(id) = beer_id {
-            set_selected_beer.set(None);
             set_error.set(None);
             leptos::task::spawn_local(async move {
                 let result = fetch_beer(&id).await;
@@ -193,8 +215,13 @@ pub fn RateBeerPage(
                 }
                 set_loading_beer.set(false);
                 match result {
-                    Ok(beer) => set_selected_beer.set(Some(beer)),
-                    Err(e) => set_error.set(Some(e)),
+                    Ok(beer) => choose(beer),
+                    Err(e) => {
+                        set_error.set(Some(e));
+                        if !has_edits() {
+                            set_selected_beer.set(None);
+                        }
+                    }
                 }
             });
         }
@@ -204,15 +231,28 @@ pub fn RateBeerPage(
         set_sessions.set(Vec::new());
         if let Some(tok) = token.get() {
             let tok2 = tok.clone();
+            group_error.set(false);
+            loading_groups.set(true);
+            last_place.set(None);
             leptos::task::spawn_local(async move {
-                match fetch_active_sessions(&tok2).await {
-                    Ok(sess) if token.get_untracked().as_deref() == Some(&tok2) => {
-                        set_sessions.set(sess)
-                    }
-                    Err(e) if token.get_untracked().as_deref() == Some(&tok2) => {
-                        set_error.set(Some(e))
-                    }
-                    _ => {}
+                let result = fetch_active_sessions(&tok2).await;
+                if sessions.is_disposed() || token.try_get_untracked().flatten() != Some(tok2) {
+                    return;
+                }
+                loading_groups.set(false);
+                match result {
+                    Ok(items) => set_sessions.set(items),
+                    Err(_) => group_error.set(true),
+                }
+            });
+            leptos::task::spawn_local(async move {
+                let place = last_tasting(&tok, None)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|last| last.location_id.zip(last.location_name));
+                if !last_place.is_disposed() && token.try_get_untracked().flatten() == Some(tok) {
+                    last_place.set(place);
                 }
             });
         }
@@ -225,7 +265,8 @@ pub fn RateBeerPage(
         location_request.update(|v| *v += 1);
         let generation = location_request.get_untracked();
         location_loading.set(false);
-        if let Some(auth) = auth {
+        location_error.set(None);
+        if let Some(auth) = auth.filter(|_| panel.get() == Some(Panel::Place)) {
             location_loading.set(true);
             leptos::task::spawn_local(async move {
                 gloo_timers::future::TimeoutFuture::new(250).await;
@@ -240,81 +281,12 @@ pub fn RateBeerPage(
                 }
                 match result {
                     Ok(found) => set_locations.set(found),
-                    Err(e) => set_error.set(Some(e)),
+                    Err(e) => location_error.set(Some(e)),
                 }
                 location_loading.set(false);
             });
         }
     });
-
-    let on_search = move |_| {
-        let query = search_query.get();
-        if query.len() < 2 {
-            return;
-        }
-        set_searching.set(true);
-        set_show_quick_add.set(false);
-        leptos::task::spawn_local(async move {
-            match search_beers(&query).await {
-                Ok(results) => {
-                    set_search_results.set(results);
-                }
-                Err(e) => set_error.set(Some(e)),
-            }
-            set_searching.set(false);
-        });
-    };
-
-    let on_create_session = move |_| {
-        let tok = match token.get() {
-            Some(t) => t,
-            None => return,
-        };
-        let name = new_session_name.get().trim().to_string();
-        if creating_session.get() || name.is_empty() {
-            return;
-        }
-        set_creating_session.set(true);
-        leptos::task::spawn_local(async move {
-            match create_session(&tok, &name).await {
-                Ok(sess) => {
-                    if token.get_untracked().as_deref() != Some(&tok) {
-                        return;
-                    }
-                    set_active_session.set(Some(ActiveSession {
-                        id: sess.id.clone(),
-                        name: sess.name.clone(),
-                    }));
-                    set_sessions.update(|list| list.insert(0, sess));
-                    set_new_session_name.set(String::new());
-                    set_show_create_session.set(false);
-                }
-                Err(e) => set_error.set(Some(e)),
-            }
-            set_creating_session.set(false);
-        });
-    };
-
-    let on_select_session = move |id: String, name: String| {
-        let tok = match token.get() {
-            Some(t) => t,
-            None => return,
-        };
-        let id2 = id.clone();
-        let name2 = name.clone();
-        leptos::task::spawn_local(async move {
-            match join_session(&tok, &id2).await {
-                Ok(()) if token.get_untracked().as_deref() == Some(&tok) => {
-                    set_active_session.set(Some(ActiveSession {
-                        id: id2,
-                        name: name2,
-                    }));
-                }
-                Err(e) => set_error.set(Some(e)),
-                _ => {}
-            }
-        });
-    };
 
     // Quick add beer handler
     let on_quick_add_beer = move |_| {
@@ -347,7 +319,7 @@ pub fn RateBeerPage(
             // Resolve brewery
             let bid = if is_new_brewery {
                 if brewery_name.is_empty() {
-                    set_error.set(Some("Brewery name is required".into()));
+                    set_error.set(Some("Skriv inn namnet på bryggeriet".into()));
                     set_adding_beer.set(false);
                     return;
                 }
@@ -374,7 +346,7 @@ pub fn RateBeerPage(
                 }
             } else {
                 if brewery_id.is_empty() {
-                    set_error.set(Some("Please select a brewery".into()));
+                    set_error.set(Some("Vel bryggeri".into()));
                     set_adding_beer.set(false);
                     return;
                 }
@@ -398,17 +370,8 @@ pub fn RateBeerPage(
                     if token.get_untracked().as_deref() != Some(&tok) {
                         return;
                     }
-                    // Auto-select the newly created beer
-                    set_selected_beer.set(Some(BeerSearchResult {
-                        id: created.id,
-                        name: created.name,
-                        style: if style_val.is_empty() {
-                            None
-                        } else {
-                            Some(style_val)
-                        },
-                        abv: abv_parsed,
-                    }));
+                    window().scroll_to_with_x_and_y(0.0, 0.0);
+                    set_selected_beer.set(Some(created));
                     set_show_quick_add.set(false);
                     set_quick_beer_name.set(String::new());
                     set_quick_brewery_id.set(String::new());
@@ -416,7 +379,6 @@ pub fn RateBeerPage(
                     set_quick_brewery_name.set(String::new());
                     set_quick_style.set(String::new());
                     set_quick_abv.set(String::new());
-                    set_search_results.set(Vec::new());
                     set_search_query.set(String::new());
                 }
                 Err(e) => set_error.set(Some(e)),
@@ -427,18 +389,25 @@ pub fn RateBeerPage(
 
     // Show quick add and pre-fill with search query
     let on_show_quick_add = move |_| {
+        set_error.set(None);
         set_show_quick_add.set(true);
         set_quick_beer_name.set(search_query.get());
-        // Load breweries for the selector
-        if let Some(tok) = token.get() {
+    };
+    Effect::new(move |_| {
+        if !show_quick_add.get() {
+            return;
+        }
+        // Load options for new and restored drafts.
+        if token.get().is_some() {
             leptos::task::spawn_local(async move {
-                if let Ok(list) = fetch_breweries_api().await {
+                if let Ok(list) = fetch_breweries_api().await
+                    && !breweries.is_disposed()
+                {
                     set_breweries.set(list);
                 }
-                let _ = tok;
             });
         }
-    };
+    });
 
     let on_photo_change = move |ev: leptos::ev::Event| {
         if submitting.get() {
@@ -489,9 +458,9 @@ pub fn RateBeerPage(
                         preview,
                     })));
                 }
-                Err(_) => set_photo_error.set(Some(
-                    "Could not read this photo. Please select it again.".into(),
-                )),
+                Err(_) => {
+                    set_photo_error.set(Some("Fekk ikkje lese biletet. Vel det på nytt.".into()))
+                }
             }
             set_reading_photo.set(false);
         });
@@ -527,10 +496,19 @@ pub fn RateBeerPage(
         });
     };
 
+    let unavailable_group = move || {
+        group
+            .get()
+            .is_some_and(|g| !sessions.get().iter().any(|s| s.id == g.id))
+    };
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         // A saved tasting may only retry its photo; never POST it again.
-        if submitting.get() || reading_photo.get() || saved_tasting_id.get().is_some() {
+        if submitting.get()
+            || reading_photo.get()
+            || saved_tasting_id.get().is_some()
+            || unavailable_group()
+        {
             return;
         }
 
@@ -562,7 +540,12 @@ pub fn RateBeerPage(
         set_photo_error.set(None);
 
         let notes_val = notes.get();
-        let session_id = active_session.get().map(|s| s.id.clone());
+        let key = submission.get_untracked();
+        let destination = group
+            .get_untracked()
+            .map(|g| format!("Dagboka og {}", g.name))
+            .unwrap_or_else(|| "Dagboka".into());
+        let session_id = group.get_untracked().map(|s| s.id);
         let location_id = selected_location.get();
         let serving = selected_serving.get();
         let photo = selected_photo.get();
@@ -581,6 +564,7 @@ pub fn RateBeerPage(
                 },
                 location_id.as_deref(),
                 session_id.as_deref(),
+                key,
             )
             .await
             {
@@ -591,13 +575,34 @@ pub fn RateBeerPage(
                         return;
                     }
                     set_saved_tasting_id.set(Some(created.id.clone()));
-                    set_success.set(Some(format!("Rated {} — {}/10! 🎉", beer.name, score)));
+                    submission.set(uuid::Uuid::new_v4());
+                    clear_link.run(());
+                    window().scroll_to_with_x_and_y(0.0, 0.0);
+                    set_success.set(Some(format!(
+                        "{} · {score} av 10 · {destination}",
+                        beer.name
+                    )));
+                    if let Some(id) = &location_id {
+                        last_place.set(
+                            locations
+                                .get_untracked()
+                                .into_iter()
+                                .find(|loc| &loc.id == id)
+                                .map(|loc| (loc.id, loc.name))
+                                .or_else(|| {
+                                    last_place.get_untracked().filter(|(prev, _)| prev == id)
+                                }),
+                        );
+                    }
                     set_selected_beer.set(None);
                     set_selected_score.set(None);
-                    // Keep serving style & location for next rating
+                    group.set(None);
+                    panel.set(None);
+                    location_search.set(String::new());
+                    set_selected_location.set(None);
+                    set_selected_serving.set(None);
                     set_notes.set(String::new());
                     set_search_query.set(String::new());
-                    set_search_results.set(Vec::new());
                     if let Some(photo) = photo {
                         let result = upload_tasting_photo(&tok, &created.id, &photo).await;
                         if photo_generation.try_get_untracked() != Some(generation)
@@ -628,206 +633,82 @@ pub fn RateBeerPage(
     };
 
     view! {
-        <div class="page rate-beer">
-            <h2>"Record a tasting"</h2>
+        <div class="page journey" lang="nn">
+            <h1>{move || if token.get().is_some() && success.get().is_some() {"Smaking lagra"} else {"Registrer"}}</h1>
 
             {move || {
                 if token.get().is_none() {
-                    Some(view! { <p class="login-prompt"><a on:click=move |_| mark_guest_draft_for_login() href=move || format!("/login?next={}", js_sys::encode_uri_component(&format!("{}{}", location.pathname.get(), if location.search.get().is_empty() { String::new() } else { format!("?{}", location.search.get()) })))>"Log in to record this tasting"</a></p> })
+                    Some(view! { <p class="login-prompt"><a on:click=move |_| mark_guest_draft_for_login() href=move || format!("/login?next={}", js_sys::encode_uri_component(&format!("{}{}", location.pathname.get(), if location.search.get().is_empty() { String::new() } else { format!("?{}", location.search.get()) })))>"Logg inn for å registrere smakinga"</a></p> })
                 } else {
                     None
                 }
             }}
 
-            {move || success.get().map(|msg| view! {
+            {move || success.get().filter(|_| token.get().is_some()).map(|msg| view! {
                 <div class="success" role="status">
                     <p>{msg}</p>
-                    <a href="/tastings">"View tasting history and edit"</a>
+                    <Show when=move || !submitting.get()>
+                        <a href="/tastings">"Sjå eller endre i dagboka"</a>
+                    </Show>
                     {move || (submitting.get() && saved_tasting_id.get().is_some()).then(|| view! {
-                        <p role="status">"Tasting saved. Uploading photo..."</p>
+                        <p role="status">"Smakinga er lagra. Lastar opp biletet …"</p>
                     })}
                     {move || photo_uploaded.get().then(|| view! {
-                        <p>"Photo saved."</p>
+                        <p>"Biletet er lagra."</p>
                         {move || saved_tasting_id.get().map(|id| view! {
-                            <AuthenticatedPhoto token=token tasting_id=id alt="Saved tasting photo".to_string() />
+                            <AuthenticatedPhoto token=token tasting_id=id alt="Lagra bilete".to_string() />
                         })}
                     })}
                     {move || photo_error.get().map(|message| view! {
                         <div class="photo-error">
-                            <p role="alert">"Your tasting is saved, but the photo was not uploaded. "{message}</p>
+                            <p role="alert">"Smakinga er lagra. Opplastinga av biletet feila. "{message}</p>
                             {move || selected_photo.get().map(|photo| view! {
-                                {photo_selection_preview(&photo, "Photo waiting to upload")}
+                                {photo_selection_preview(&photo, "Bilete som ventar på opplasting")}
                                 <p>{photo.name.clone()}</p>
                             })}
-                            <button type="button" disabled=move || submitting.get() on:click=on_retry_photo>"Retry photo upload"</button>
+                            <button type="button" disabled=move || submitting.get() on:click=on_retry_photo>"Prøv å laste opp biletet igjen"</button>
                             <button type="button" disabled=move || submitting.get() on:click=move |_| {
                                 set_selected_photo.set(None); set_photo_error.set(None);
-                            }>"Continue without photo"</button>
+                            }>"Hald fram utan bilete"</button>
                         </div>
                     })}
-                    <button type="button" disabled=move || submitting.get() || photo_error.get().is_some() on:click=move |_| {
+                    <button class="btn-primary" type="button" disabled=move || submitting.get() || photo_error.get().is_some() on:click=move |_| {
                         set_success.set(None); set_saved_tasting_id.set(None);
                         set_selected_photo.set(None); set_photo_uploaded.set(false);
-                    }>"Record another tasting"</button>
+                    }>"Registrer ei til"</button>
                 </div>
             })}
-            {move || error.get().map(|e| view! { <div class="error" role="alert">{e}</div> })}
+            {move || error.get().filter(|_|selected_beer.get().is_none()).map(|e| view! { <div class="error" role="alert">{e}</div> })}
 
-            {move || loading_beer.get().then(|| view! { <p role="status">"Loading selected beer..."</p> })}
+            {move || loading_beer.get().then(|| view! { <p role="status">"Hentar ølet …"</p> })}
 
-            // Session selector
-            <div class="session-picker" style:display=move || if token.get().is_some() && saved_tasting_id.get().is_none() { "block" } else { "none" }>
-                {move || {
-                    if let Some(s) = active_session.get() {
-                        view! {
-                            <div class="active-session-banner">
-                                "📋 Session: " <strong>{s.name.clone()}</strong>
-                                <button type="button" class="btn-text" on:click=move |_| set_active_session.set(None)>"Use no session"</button>
-                            </div>
-                        }.into_any()
-                    } else {
-                        let sess = sessions.get();
-                        view! {
-                            <div class="session-select-row">
-                                <span>"Session (optional):"</span>
-                                {if !sess.is_empty() {
-                                    let items = sess.clone();
-                                    view! {
-                                        <div class="session-chips">
-                                            {items.iter().map(|s| {
-                                                let sid = s.id.clone();
-                                                let sname = s.name.clone();
-                                                view! {
-                                                    <button
-                                                        type="button"
-                                                        class="chip"
-                                                        on:click=move |_| on_select_session(sid.clone(), sname.clone())
-                                                    >{s.name.clone()}</button>
-                                                }
-                                            }).collect::<Vec<_>>()}
-                                        </div>
-                                    }.into_any()
-                                } else {
-                                    view! { <span class="muted">"No active sessions"</span> }.into_any()
-                                }}
-                                <button type="button" class="btn-text" on:click=move |_| set_show_create_session.update(|v| *v = !*v)>
-                                    {move || if show_create_session.get() { "Cancel" } else { "+ New" }}
-                                </button>
-                            </div>
-                            {move || show_create_session.get().then(|| view! {
-                                <div class="inline-create">
-                                    <label for="new-session-name">"Session name"</label>
-                                    <input
-                                        type="text"
-                                        placeholder="Session name..."
-                                        id="new-session-name"
-                                        prop:value=move || new_session_name.get()
-                                        on:input=move |ev| set_new_session_name.set(event_target_value(&ev))
-                                    />
-                                    <button type="button" on:click=on_create_session disabled=move || creating_session.get()>
-                                        {move || if creating_session.get() { "..." } else { "Create" }}
-                                    </button>
-                                </div>
-                            })}
-                        }.into_any()
-                    }
-                }}
-            </div>
-
-            <div class="beer-search" style:display=move || if token.get().is_some() && saved_tasting_id.get().is_none() { "block" } else { "none" }>
-                <div class="search-bar">
-                    <label for="tasting-search">"Search beers"</label>
-                                    <input
-                        type="text"
-                        placeholder="Search for a beer..."
-                        id="tasting-search"
-                                        prop:value=move || search_query.get()
-                        on:input=move |ev| set_search_query.set(event_target_value(&ev))
-                        on:keydown=move |ev: leptos::ev::KeyboardEvent| {
-                            if ev.key() == "Enter" {
-                                ev.prevent_default();
-                                let query = search_query.get();
-                                if query.len() >= 2 {
-                                    set_searching.set(true);
-                                    set_show_quick_add.set(false);
-                                    leptos::task::spawn_local(async move {
-                                        match search_beers(&query).await {
-                                            Ok(results) => set_search_results.set(results),
-                                            Err(e) => set_error.set(Some(e)),
-                                        }
-                                        set_searching.set(false);
-                                    });
-                                }
-                            }
-                        }
-                    />
-                    <button type="button" on:click=on_search disabled=move || searching.get()>
-                        {move || if searching.get() { "..." } else { "Search" }}
-                    </button>
-                </div>
-
-                {move || {
-                    let results = search_results.get();
-                    let sel = selected_beer.get();
-                    if !results.is_empty() && sel.is_none() {
-                        Some(view! {
-                            <div class="search-results">
-                                {results.iter().map(|beer| {
-                                    let b = beer.clone();
-                                    view! {
-                                        <button type="button"
-                                            class="search-result-item"
-                                            on:click=move |_| {
-                                                set_selected_beer.set(Some(b.clone()));
-                                                set_search_results.set(Vec::new());
-                                            }
-                                        >
-                                            <strong>{beer.name.clone()}</strong>
-                                            {beer.style.as_ref().map(|s| format!(" • {s}"))}
-                                            {beer.abv.map(|a| format!(" • {:.1}%", a))}
-                                        </button>
-                                    }
-                                }).collect::<Vec<_>>()}
-                            </div>
-                        })
-                    } else {
-                        None
-                    }
-                }}
-
-                // "Not found? Quick-add" button
-                {move || {
-                    let results = search_results.get();
-                    let sel = selected_beer.get();
-                    let query = search_query.get();
-                    if sel.is_none() && query.len() >= 2 && !searching.get() && !show_quick_add.get() {
-                        Some(view! {
-                            <button
-                                type="button"
-                                class="btn-text quick-add-trigger"
-                                on:click=on_show_quick_add
-                            >
-                                {if results.is_empty() {
-                                    "Beer not in database? Add it quick →"
-                                } else {
-                                    "Not the right one? Add a new beer →"
-                                }}
-                            </button>
-                        })
-                    } else {
-                        None
-                    }
-                }}
-
+            {move || pending.get().filter(|_| token.get().is_some()).map(|beer|view!{
+                <section class="personal">
+                    <h2>"Uferdig smaking"</h2>
+                    <p>{format!("Du har eit utkast for {}. Skal du byte til {} frå {}?",selected_beer.get().map(|b|b.name).unwrap_or_else(||"eit nytt øl".into()),beer.name,beer.brewery_name)}</p>
+                    <button on:click=move |_| {pending.set(None);clear_link.run(());}>"Hald fram med utkastet"</button>
+                    <button on:click=move |_| {
+                        reset_extras();
+                        set_show_quick_add.set(false);
+                        set_selected_beer.set(Some(beer.clone()));
+                        pending.set(None);
+                    }>"Forkast utkastet og byt øl"</button>
+                </section>
+            })}
+            <Show when=move || token.get().is_some() && success.get().is_none() && pending.get().is_none() && !loading_beer.get() && selected_beer.get().is_none()>
+                <Show when=move || !show_quick_add.get()>
+                    <Catalog token=token search=search_query set_search=set_search_query pick=Callback::new(choose) />
+                    <button class="add-missing" type="button" on:click=on_show_quick_add>"＋ Legg til eit øl som manglar"</button>
+                </Show>
                 // Inline quick-add beer form
                 {move || show_quick_add.get().then(|| view! {
                     <div class="quick-add-form">
-                        <h4>"Quick Add Beer"</h4>
+                        <h4>"Nytt øl"</h4>
                         <div class="form-group">
-                            <label for="quick-beer-name">"Beer name"</label>
+                            <label for="quick-beer-name">"Ølnamn"</label>
                                     <input
                                 type="text"
-                                placeholder="Beer name"
+                                placeholder="Ølnamn"
                                 id="quick-beer-name"
                                         prop:value=move || quick_beer_name.get()
                                 on:input=move |ev| set_quick_beer_name.set(event_target_value(&ev))
@@ -838,34 +719,34 @@ pub fn RateBeerPage(
                                 if quick_new_brewery.get() {
                                     view! {
                                         <div class="inline-create">
-                                            <label for="quick-brewery-name">"Brewery name"</label>
+                                            <label for="quick-brewery-name">"Bryggeri"</label>
                                     <input
                                                 type="text"
-                                                placeholder="New brewery name"
+                                                placeholder="Namn på nytt bryggeri"
                                                 id="quick-brewery-name"
                                         prop:value=move || quick_brewery_name.get()
                                                 on:input=move |ev| set_quick_brewery_name.set(event_target_value(&ev))
                                             />
-                                            <button type="button" class="btn-text" on:click=move |_| set_quick_new_brewery.set(false)>"Cancel"</button>
+                                            <button type="button" class="btn-text" on:click=move |_| set_quick_new_brewery.set(false)>"Avbryt"</button>
                                         </div>
                                     }.into_any()
                                 } else {
                                     let brew_list = breweries.get();
                                     view! {
                                         <div class="inline-create">
-                                            <label for="quick-beer-brewery">"Brewery"</label>
+                                            <label for="quick-beer-brewery">"Bryggeri"</label>
                                             <select id="quick-beer-brewery"
                                                 prop:value=move || quick_brewery_id.get()
                                                 on:change=move |ev| set_quick_brewery_id.set(event_target_value(&ev))
                                             >
-                                                <option value="">"— Select brewery —"</option>
+                                                <option value="">"Vel bryggeri"</option>
                                                 {brew_list.iter().map(|b| {
                                                     let id = b.id.clone();
                                                     let name = b.name.clone();
-                                                    view! { <option value=id>{name}</option> }
+                                                    view! { <option selected=quick_brewery_id.get()==id value=id>{name}</option> }
                                                 }).collect::<Vec<_>>()}
                                             </select>
-                                            <button type="button" class="btn-text" on:click=move |_| set_quick_new_brewery.set(true)>"+ New"</button>
+                                            <button type="button" class="btn-text" on:click=move |_| set_quick_new_brewery.set(true)>"＋ Nytt"</button>
                                         </div>
                                     }.into_any()
                                 }
@@ -873,17 +754,17 @@ pub fn RateBeerPage(
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label for="quick-beer-style">"Style (optional)"</label>
+                                <label for="quick-beer-style">"Stil (valfritt)"</label>
                                     <input
                                     type="text"
-                                    placeholder="Style (optional)"
+                                    placeholder="Stil (valfritt)"
                                     id="quick-beer-style"
                                         prop:value=move || quick_style.get()
                                     on:input=move |ev| set_quick_style.set(event_target_value(&ev))
                                 />
                             </div>
                             <div class="form-group">
-                                <label for="quick-beer-abv">"ABV % (optional)"</label>
+                                <label for="quick-beer-abv">"Alkohol i % (valfritt)"</label>
                                     <input
                                     type="number"
                                     step="0.1" min="0" max="100"
@@ -896,170 +777,194 @@ pub fn RateBeerPage(
                         </div>
                         <div class="quick-add-actions">
                             <button type="button" class="btn-primary" on:click=on_quick_add_beer disabled=move || adding_beer.get()>
-                                {move || if adding_beer.get() { "Adding..." } else { "Add & Select" }}
+                                {move || if adding_beer.get() { "Legg til …" } else { "Legg til og vel" }}
                             </button>
-                            <button type="button" class="btn-text" on:click=move |_| set_show_quick_add.set(false)>"Cancel"</button>
+                            <button type="button" class="btn-text" disabled=move ||adding_beer.get() on:click=move |_| {set_error.set(None);set_show_quick_add.set(false);}>"Avbryt"</button>
                         </div>
                     </div>
                 })}
 
-                {move || selected_beer.get().map(|beer| view! {
-                    <div class="selected-beer">
-                        <span>"Selected: " <strong>{beer.name.clone()}</strong></span>
-                        <button type="button" class="btn-text" on:click=move |_| set_selected_beer.set(None)>"✕ Change"</button>
-                    </div>
-                })}
-            </div>
 
-            <form
-                on:submit=on_submit
-                style:display=move || if token.get().is_some() && selected_beer.get().is_some() && saved_tasting_id.get().is_none() { "block" } else { "none" }
-            >
-                <fieldset class="tasting-form-fields" disabled=move || submitting.get()>
-                <legend>"Tasting details"</legend>
-                <span id="score-label" class="form-label">"Your score"</span>
-                <div class="score-selector" role="group" aria-labelledby="score-label">
-                    {(0..=10i32).map(|n| {
-                        view! {
-                            <button
-                                type="button"
-                                class=move || {
-                                    let base = match n {
-                                        0..=2 => "score-btn poor",
-                                        3..=4 => "score-btn below-avg",
-                                        5 => "score-btn average",
-                                        6..=7 => "score-btn good",
-                                        8..=9 => "score-btn excellent",
-                                        10 => "score-btn world-class",
-                                        _ => "score-btn",
-                                    };
-                                    if selected_score.get() == Some(n) {
-                                        format!("{base} selected")
-                                    } else {
-                                        base.to_string()
-                                    }
+            </Show>
+            <Show when=move || token.get().is_some() && pending.get().is_none() && !loading_beer.get() && selected_beer.get().is_some()>
+                <form class="quick-tasting" on:submit=on_submit>
+                <fieldset disabled=move || submitting.get()>
+                    {move || selected_beer.get().map(|beer|view!{
+                        <div class="chosen">
+                            <img src="/can.svg" alt="" />
+                            <div class="beer-identity">
+                                <strong>{beer.name.clone()}</strong>
+                                <span>{beer.brewery_name.clone()}</span>
+                                <small>{beer.description()}</small>
+                            </div>
+                            <button type="button" disabled=move || reading_photo.get() on:click=move |_| {
+                                if !has_edits() || window().confirm_with_message("Forkaste utkastet og velje eit anna øl?").unwrap_or(false) {
+                                    reset_extras();
+                                    set_selected_beer.set(None);
+                                    clear_link.run(());
                                 }
-                                aria-pressed=move || selected_score.get() == Some(n)
-                                aria-label=format!("{n} out of 10")
-                                on:click=move |_| set_selected_score.set(Some(n))
-                            >
-                                {n}
-                            </button>
-                        }
-                    }).collect::<Vec<_>>()}
-                </div>
-
-                <span id="serving-label" class="form-label">"Serving style"</span>
-                <div class="serving-selector" role="group" aria-labelledby="serving-label">
-                    {SERVING_STYLES.iter().map(|(val, label)| {
-                        let v = val.to_string();
-                        let v2 = val.to_string();
-                        let pressed_value = val.to_string();
-                        let l = *label;
-                        view! {
-                            <button
-                                type="button"
-                                class=move || {
-                                    if selected_serving.get().as_deref() == Some(&v) {
-                                        "chip selected"
-                                    } else {
-                                        "chip"
-                                    }
-                                }
-                                aria-pressed=move || selected_serving.get().as_deref() == Some(&pressed_value)
-                                on:click=move |_| {
-                                    if selected_serving.get().as_deref() == Some(&v2) {
-                                        set_selected_serving.set(None);
-                                    } else {
-                                        set_selected_serving.set(Some(v2.clone()));
-                                    }
-                                }
-                            >
-                                {l}
-                            </button>
-                        }
-                    }).collect::<Vec<_>>()}
-                </div>
-
-                // Location picker
-                <div class="form-group">
-                    <label for="location-search">"Find a shared venue"</label>
-                    <input id="location-search" type="search" placeholder="Search venues by name or city" prop:value=move || location_search.get() on:input=move |ev| location_search.set(event_target_value(&ev)) />
-                    <p class="muted">"Venues are shared by everyone. Search to narrow the first 100 results."</p>
-                    <Show when=move || location_loading.get()><p role="status">"Searching venues..."</p></Show>
-                    <label for="tasting-location">"Location (optional)"</label>
-                    <select id="tasting-location"
-                        prop:value=move || selected_location.get().unwrap_or_default()
-                        on:change=move |ev| {
-                            let val = event_target_value(&ev);
-                            set_selected_location.set(if val.is_empty() { None } else { Some(val) });
-                        }
-                    >
-                        <option value="">"— No location —"</option>
-                        {move || locations.get().iter().map(|loc| {
-                            view! {
-                                <option value={loc.id.clone()}>
-                                    {{
-                                        let city = loc.metadata["city"].as_str().unwrap_or("");
-                                        let country = loc.metadata["country"].as_str().unwrap_or("");
-                                        let geography = [city, country].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
-                                        format!("{} ({})", loc.name, if geography.is_empty() { &loc.location_type } else { &geography })
-                                    }}
-                                </option>
-                            }
-                        }).collect::<Vec<_>>()}
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="tasting-notes">"Notes (optional, encrypted)"</label>
-                    <textarea id="tasting-notes"
-                        prop:value=move || notes.get()
-                        on:input=move |ev| set_notes.set(event_target_value(&ev))
-                        rows="2"
-                        placeholder="Your private tasting notes..."
-                    ></textarea>
-                </div>
-
-                <fieldset class="tasting-photo-picker" disabled=move || submitting.get() || reading_photo.get()>
-                    <legend>"Photo (optional)"</legend>
-                    <p id="photo-help" class="hint">"Take a photo or choose one JPEG, PNG, WebP, HEIC, or HEIF, up to 12 MiB. HEIC/HEIF previews appear after saving."</p>
-                    <div class="photo-inputs">
-                        <div class="form-group">
-                            <label for="tasting-camera">"Take a photo"</label>
-                            <input id="tasting-camera" type="file" accept="image/*"
-                                capture="environment" aria-describedby="photo-help" on:change=on_photo_change />
-                        </div>
-                        <div class="form-group">
-                            <label for="tasting-photo-file">"Choose from library or files"</label>
-                            <input id="tasting-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif"
-                                aria-describedby="photo-help" on:change=on_photo_change />
-                        </div>
-                    </div>
-                    <p class="hint">"On supported phones, Take a photo opens the camera. If your browser opens a file picker instead, use its camera option or take a photo first and choose it from your library."</p>
-                    {move || reading_photo.get().then(|| view! { <p role="status">"Reading photo..."</p> })}
-                    {move || selected_photo.get().map(|photo| view! {
-                        <div class="selected-photo">
-                            {photo_selection_preview(&photo, "Selected tasting photo")}
-                            <p>{photo.name.clone()}</p>
-                            <button type="button" on:click=move |_| {
-                                photo_generation.update(|value| *value = value.wrapping_add(1));
-                                set_selected_photo.set(None); set_photo_error.set(None);
-                            }>"Remove photo"</button>
+                            }>"Byt øl"</button>
                         </div>
                     })}
-                    {move || photo_error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+                    <ScorePicker selected=selected_score set_score=set_selected_score />
+                    <div class="extras">
+                        {[(Panel::Photo,"Bilete","M2 7h5l2-3h6l2 3h5v14H2ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"),
+                          (Panel::Place,"Stad","M12 22Q4 14 4 10a8 8 0 0 1 16 0Q20 14 12 22ZM15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0"),
+                          (Panel::Note,"Notat","M4 4h16v12l-5 5H4ZM15 21v-5h5M8 9h8M8 13h5")]
+                            .into_iter().map(|(key,label,path)|view!{
+                                <button type="button" aria-expanded=move ||(panel.get()==Some(key)).to_string()
+                                    on:click=move |_|panel.update(|p|*p=(*p!=Some(key)).then_some(key))>
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d=path/></svg>
+                                    {label}
+                                    {move || match key {
+                                        Panel::Photo=>selected_photo.get().is_some(),
+                                        Panel::Place=>selected_location.get().is_some(),
+                                        Panel::Note=>!notes.get().trim().is_empty(),
+                                    }.then_some(" ✓")}
+                                </button>
+                            }).collect_view()}
+                    </div>
+                    <div hidden=move || panel.get()!=Some(Panel::Photo)>
+                        <fieldset class="tasting-photo-picker" disabled=move || submitting.get() || reading_photo.get()>
+                            <legend>"Bilete"</legend>
+                            <p id="photo-help" class="hint">"JPEG, PNG, WebP, HEIC eller HEIF opp til 12 MiB. HEIC og HEIF blir viste etter lagring."</p>
+                            <div class="photo-inputs">
+                                <div class="form-group">
+                                    <label for="tasting-camera">"Ta bilete"</label>
+                                    <input id="tasting-camera" type="file" accept="image/*"
+                                        capture="environment" aria-describedby="photo-help" on:change=on_photo_change />
+                                </div>
+                                <div class="form-group">
+                                    <label for="tasting-photo-file">"Vel frå biblioteket"</label>
+                                    <input id="tasting-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                                        aria-describedby="photo-help" on:change=on_photo_change />
+                                </div>
+                            </div>
+                            <p class="hint">"Viss kameraet ikkje opnar seg, kan du velje eit bilete frå mobilen."</p>
+                            {move || reading_photo.get().then(|| view! { <p role="status">"Les biletet …"</p> })}
+                            {move || selected_photo.get().map(|photo| view! {
+                                <div class="selected-photo">
+                                    {photo_selection_preview(&photo, "Valt bilete")}
+                                    <p>{photo.name.clone()}</p>
+                                    <button type="button" on:click=move |_| {
+                                        photo_generation.update(|value| *value = value.wrapping_add(1));
+                                        set_selected_photo.set(None); set_photo_error.set(None);
+                                    }>"Fjern biletet"</button>
+                                </div>
+                            })}
+                            {move || photo_error.get().map(|message| view! { <p class="error" role="alert">{message}</p> })}
+                        </fieldset>
+
+                    </div>
+                    <div hidden=move || panel.get()!=Some(Panel::Place)>
+                        {move ||last_place.get().map(|(id,name)|view!{
+                            <button type="button" on:click=move |_|set_selected_location.set(Some(id.clone()))>{format!("Sist brukt · {name}")}</button>
+                        })}
+                        // Location picker
+                        <div class="form-group">
+                            <label for="location-search">"Finn ein stad"</label>
+                            <input id="location-search" type="search" on:keydown=move |ev| {if ev.key()=="Enter"{ev.prevent_default();}} placeholder="Søk på namn eller by" prop:value=move || location_search.get() on:input=move |ev| location_search.set(event_target_value(&ev)) />
+                            <p class="muted">"Stadene i lista er felles. Berre du ser kvar du smakte ølet."</p>
+                            <Show when=move || location_loading.get()><p role="status">"Søkjer …"</p></Show>
+                            {move ||location_error.get().map(|msg|view!{<p role="alert">{msg}</p>})}
+                            <label for="tasting-location">"Vel stad"</label>
+                            <select id="tasting-location" disabled=move ||location_loading.get()
+                                prop:value=move || selected_location.get().unwrap_or_default()
+                                on:change=move |ev| {
+                                    let val = event_target_value(&ev);
+                                    set_selected_location.set(if val.is_empty() { None } else { Some(val) });
+                                }
+                            >
+                                <option value="">"Ingen stad"</option>
+                                {move || locations.get().iter().map(|loc| {
+                                    view! {
+                                        <option value={loc.id.clone()} selected=selected_location.get().as_ref()==Some(&loc.id)>
+                                            {{
+                                                let city = loc.metadata["city"].as_str().unwrap_or("");
+                                                let country = loc.metadata["country"].as_str().unwrap_or("");
+                                                let geography = [city, country].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+                                                format!("{} ({})", loc.name, if geography.is_empty() { &loc.location_type } else { &geography })
+                                            }}
+                                        </option>
+                                    }
+                                }).collect::<Vec<_>>()}
+                            </select>
+                        </div>
+                    </div>
+                    <div hidden=move || panel.get()!=Some(Panel::Note)>
+                        <label for="tasting-notes">"Privat notat"</label>
+                        <textarea id="tasting-notes" rows="3" prop:value=move ||notes.get() on:input=move |ev|set_notes.set(event_target_value(&ev))></textarea>
+                    </div>
+                    <label class="journey-select">"Servering"
+                        <select on:change=move |ev| {
+                            let v=event_target_value(&ev);
+                            set_selected_serving.set((!v.is_empty()).then_some(v));
+                        }>
+                            <option value="">"Valfritt"</option>
+                            {SERVING_STYLES.iter().map(|(key,label)|view!{<option value=*key selected=move ||selected_serving.get().as_deref()==Some(*key)>{*label}</option>}).collect_view()}
+                        </select>
+                    </label>
+                    <Show when=move || !sessions.get().is_empty() || group.get().is_some()>
+                        <label class="journey-select">"Gruppe"
+                            <select on:change=move |ev| {
+                                let id=event_target_value(&ev);
+                                group.set(sessions.get().into_iter().find(|s|s.id==id));
+                            }>
+                                <option value="" selected=move ||group.get().is_none()>"Inga gruppe"</option>
+                                {move || {
+                                    let mut rows=sessions.get();
+                                    if let Some(s)=active_session.get(){rows.sort_by_key(|row|row.id!=s.id);}
+                                    rows.into_iter().map(|s|view!{<option value=s.id.clone() selected=group.get().is_some_and(|g|g.id==s.id)>{s.name}</option>}).collect_view()
+                                }}
+                                {move ||group.get().filter(|g|!sessions.get().iter().any(|s|s.id==g.id)).map(|g|view!{<option value=g.id selected=true disabled=true>{g.name}" (utilgjengeleg)"</option>})}
+                            </select>
+                        </label>
+                    </Show>
+                    {move ||group_error.get().then(||view!{<p role="status">"Fekk ikkje henta gruppene dine."</p>})}
+                    <div class="save-bar">
+                        {move ||error.get().map(|msg|view!{<p role="alert">{msg}" "<a href="/tastings">"Dagbok"</a></p>})}
+                        <small>{move || if loading_groups.get() && group.get().is_some() {
+                            "Kontrollerer gruppa …".into()
+                        } else if unavailable_group() {
+                            "Gruppa er utilgjengeleg. Vel ei anna eller lagre utan gruppe.".into()
+                        } else {
+                            group.get().map(|g|format!("Deler øl, poeng, tid og servering med {}.",g.name)).unwrap_or_else(||"Inga gruppe. Siste poeng tel i fellessnittet.".into())
+                        }}</small>
+                        <button type="submit" class="btn-primary" disabled=move || selected_score.get().is_none() || submitting.get() || reading_photo.get() || unavailable_group()>
+                            {move || if submitting.get() {"Lagrar …"} else if reading_photo.get() {"Les biletet …"} else {"Lagre smaking"}}
+                        </button>
+                    </div>
                 </fieldset>
-                <button type="submit" class="btn-primary" disabled=move || submitting.get() || reading_photo.get()>
-                    {move || if submitting.get() { "Submitting..." } else { "Submit Tasting" }}
-                </button>
-                </fieldset>
-            </form>
+                </form>
+            </Show>
         </div>
     }
 }
 
-#[derive(Debug, Clone)]
+#[component]
+fn ScorePicker(
+    selected: ReadSignal<Option<i32>>,
+    set_score: WriteSignal<Option<i32>>,
+) -> impl IntoView {
+    view! {
+        <fieldset class="points">
+            <legend>"Dine poeng"<span>{move ||selected.get().map(|s|format!("{s} av 10")).unwrap_or_else(||"Vel 0–10".into())}</span></legend>
+            <div>{(0..=10).map(|n|view!{
+                <button type="button" aria-pressed=move ||(selected.get()==Some(n)).to_string()
+                    on:click=move |_|set_score.set(Some(n))>{n}</button>
+            }).collect_view()}</div>
+        </fieldset>
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Photo,
+    Place,
+    Note,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveSession {
     pub id: String,
     pub name: String,
@@ -1073,24 +978,6 @@ pub fn clear_persisted_session() {
     {
         let _ = storage.remove_item("open_tappd_session_id");
         let _ = storage.remove_item("open_tappd_session_name");
-    }
-}
-
-async fn search_beers(query: &str) -> Result<Vec<BeerSearchResult>, String> {
-    let resp = gloo_net::http::Request::get(&format!(
-        "/api/beers?search={}",
-        js_sys::encode_uri_component(query)
-    ))
-    .send()
-    .await
-    .map_err(|e| format!("Network error: {e}"))?;
-
-    if resp.ok() {
-        resp.json::<Vec<BeerSearchResult>>()
-            .await
-            .map_err(|e| format!("Parse error: {e}"))
-    } else {
-        Err("Failed to search beers".to_string())
     }
 }
 
@@ -1133,11 +1020,11 @@ async fn fetch_locations(
         }
         Ok(rows)
     } else {
-        Err("Could not load locations. Your draft is preserved; try again.".into())
+        Err("Fekk ikkje henta stader. Prøv igjen.".into())
     }
 }
 
-async fn fetch_active_sessions(token: &str) -> Result<Vec<SessionItem>, String> {
+async fn fetch_active_sessions(token: &str) -> Result<Vec<ActiveSession>, String> {
     let resp = gloo_net::http::Request::get("/api/tasting-sessions?active_only=true&limit=50")
         .header("Authorization", &format!("Bearer {token}"))
         .send()
@@ -1145,53 +1032,11 @@ async fn fetch_active_sessions(token: &str) -> Result<Vec<SessionItem>, String> 
         .map_err(|e| format!("Network error: {e}"))?;
 
     if resp.ok() {
-        resp.json::<Vec<SessionItem>>()
+        resp.json::<Vec<ActiveSession>>()
             .await
             .map_err(|e| format!("Parse error: {e}"))
     } else {
         Err("Could not load tasting sessions. Your draft is preserved; try again.".into())
-    }
-}
-
-async fn create_session(token: &str, name: &str) -> Result<SessionItem, String> {
-    let body = serde_json::json!({
-        "name": name,
-        "visibility": "public",
-    });
-
-    let resp = gloo_net::http::Request::post("/api/tasting-sessions")
-        .header("Content-Type", "application/json")
-        .header("Authorization", &format!("Bearer {token}"))
-        .body(body.to_string())
-        .map_err(|e| format!("Request error: {e}"))?
-        .send()
-        .await
-        .map_err(|e| format!("Network error: {e}"))?;
-
-    if resp.ok() {
-        resp.json::<SessionItem>()
-            .await
-            .map_err(|e| format!("Parse error: {e}"))
-    } else {
-        let data: serde_json::Value = resp.json().await.unwrap_or_default();
-        Err(data["error"]
-            .as_str()
-            .unwrap_or("Failed to create session")
-            .to_string())
-    }
-}
-
-async fn join_session(token: &str, session_id: &str) -> Result<(), String> {
-    let resp = gloo_net::http::Request::post(&format!("/api/tasting-sessions/{session_id}/join"))
-        .header("Authorization", &format!("Bearer {token}"))
-        .send()
-        .await
-        .map_err(|e| format!("Network error: {e}"))?;
-
-    if resp.ok() || resp.status() == 200 {
-        Ok(())
-    } else {
-        Err("Failed to join session".to_string())
     }
 }
 
@@ -1203,9 +1048,11 @@ async fn submit_tasting(
     notes: Option<&str>,
     location_id: Option<&str>,
     session_id: Option<&str>,
+    submission_id: uuid::Uuid,
 ) -> Result<TastingCreated, String> {
     let mut body = serde_json::json!({
         "beer_id": beer_id,
+        "submission_id": submission_id,
         "score": score,
     });
     if let Some(s) = serving_style {
@@ -1228,12 +1075,17 @@ async fn submit_tasting(
         .map_err(|e| format!("Request error: {e}"))?
         .send()
         .await
-        .map_err(|e| format!("Network error: {e}"))?;
+        .map_err(|_| "Fekk ikkje stadfesta lagringa. Prøv igjen med same utkast.")?;
 
     if resp.ok() {
         resp.json::<TastingCreated>()
             .await
-            .map_err(|e| format!("Parse error: {e}"))
+            .map_err(|_| "Fekk ikkje stadfesta lagringa. Prøv igjen med same utkast.".to_owned())
+    } else if resp.status() == 409 {
+        Err(
+            "Smakinga er allereie lagra med andre opplysningar. Sjå dagboka før du gjer endringar."
+                .into(),
+        )
     } else {
         let data: serde_json::Value = resp
             .json()
@@ -1296,7 +1148,7 @@ async fn create_beer_api(
     name: &str,
     style: Option<&str>,
     abv: Option<f64>,
-) -> Result<CreatedBeerResponse, String> {
+) -> Result<Beer, String> {
     let mut body = serde_json::json!({
         "brewery_id": brewery_id,
         "name": name,
@@ -1318,7 +1170,7 @@ async fn create_beer_api(
         .map_err(|e| format!("Network error: {e}"))?;
 
     if resp.ok() {
-        resp.json::<CreatedBeerResponse>()
+        resp.json::<Beer>()
             .await
             .map_err(|e| format!("Parse error: {e}"))
     } else {
@@ -1338,7 +1190,9 @@ const GUEST_TRANSFER: &str = "open_tappd_tasting_guest_login";
 #[serde(default)]
 struct TastingDraft {
     search: String,
-    beer: Option<BeerSearchResult>,
+    group: Option<ActiveSession>,
+    submission_id: Option<uuid::Uuid>,
+    beer: Option<Beer>,
     score: Option<i32>,
     serving: Option<String>,
     location: Option<String>,
@@ -1432,7 +1286,7 @@ pub fn clear_tasting_drafts() {
     }
 }
 
-async fn fetch_beer(id: &str) -> Result<BeerSearchResult, String> {
+async fn fetch_beer(id: &str) -> Result<Beer, String> {
     let response =
         gloo_net::http::Request::get(&format!("/api/beers/{}", js_sys::encode_uri_component(id)))
             .send()
@@ -1444,7 +1298,7 @@ async fn fetch_beer(id: &str) -> Result<BeerSearchResult, String> {
             .await
             .map_err(|e| format!("Could not read selected beer: {e}"))
     } else {
-        Err("The selected beer could not be loaded. Search for another beer or try again.".into())
+        Err("Fann ikkje ølet. Søk på nytt eller vel eit anna øl.".into())
     }
 }
 
@@ -1528,6 +1382,29 @@ mod tests {
     }
 
     #[test]
+    fn drafts_restore_submission_group_and_zero_without_requiring_new_fields() {
+        let mut draft: super::TastingDraft = serde_json::from_value(serde_json::json!({
+            "beer":{"id":"id","name":"Solsnu"}, "score":0, "location":"place", "serving":"can"
+        }))
+        .unwrap();
+        assert!(draft.group.is_none() && draft.submission_id.is_none());
+        let id = uuid::Uuid::new_v4();
+        draft.submission_id = Some(id);
+        draft.group = Some(super::ActiveSession {
+            id: "g".into(),
+            name: "Festival".into(),
+        });
+        let raw = serde_json::to_value(draft).unwrap();
+        assert!(raw.get("photo").is_none());
+        let restored: super::TastingDraft = serde_json::from_value(raw).unwrap();
+        assert_eq!(restored.score, Some(0));
+        assert_eq!(restored.submission_id, Some(id));
+        assert_eq!(restored.location.as_deref(), Some("place"));
+        assert_eq!(restored.serving.as_deref(), Some("can"));
+        assert_eq!(restored.group.unwrap().id, "g");
+    }
+
+    #[test]
     fn drafts_are_scoped_by_subject_without_persisting_the_token() {
         let account_a = tasting_draft_key(Some("header.eyJzdWIiOiJ1c2VyLWEifQ.signature"));
         let account_b = tasting_draft_key(Some("header.eyJzdWIiOiJ1c2VyLWIifQ.signature"));
@@ -1553,7 +1430,7 @@ fn photo_selection_preview(photo: &SelectedPhoto, alt: &'static str) -> AnyView 
             <img class="tasting-photo-preview" src=preview.as_str().to_string() alt=alt />
         }.into_any(),
         None => view! {
-            <p class="photo-preview-unavailable" role="status">"Photo ready to upload. Preview will appear after saving."</p>
+            <p class="photo-preview-unavailable" role="status">"Biletet er klart og blir vist etter lagring."</p>
         }.into_any(),
     }
 }
@@ -1585,10 +1462,10 @@ impl PhotoFormat {
 
 fn validate_photo_file(mime: &str, filename: &str, size: u64) -> Result<PhotoFormat, String> {
     if size == 0 {
-        return Err("This photo is empty. Please choose another file.".into());
+        return Err("Tom fil. Vel eit anna bilete.".into());
     }
     if size > MAX_PHOTO_BYTES {
-        return Err("This photo is too large. The limit is 12 MiB.".into());
+        return Err("Biletet er for stort. Grensa er 12 MiB.".into());
     }
     // Some native file providers omit MIME types, especially for HEIC/HEIF.
     // Only use the filename fallback for an omitted type; the server verifies bytes.
@@ -1612,7 +1489,7 @@ fn validate_photo_file(mime: &str, filename: &str, size: u64) -> Result<PhotoFor
         },
         _ => None,
     };
-    format.ok_or_else(|| "Choose a JPEG, PNG, WebP, HEIC, or HEIF photo.".to_string())
+    format.ok_or_else(|| "Vel eit bilete i JPEG, PNG, WebP, HEIC eller HEIF.".to_string())
 }
 
 async fn upload_tasting_photo(
@@ -1624,10 +1501,10 @@ async fn upload_tasting_photo(
         .header("Authorization", &format!("Bearer {token}"))
         .header("Content-Type", &photo.mime)
         .body(js_sys::Uint8Array::from(photo.bytes.as_slice()))
-        .map_err(|_| "Could not prepare the photo upload. Try again.".to_string())?
+        .map_err(|_| "Klarte ikkje gjere klart biletet. Prøv igjen.".to_string())?
         .send()
         .await
-        .map_err(|_| "Could not reach the server. Try again.".to_string())?;
+        .map_err(|_| "Ingen kontakt med tenaren. Prøv igjen.".to_string())?;
     if response.ok() {
         return Ok(());
     }
@@ -1636,9 +1513,9 @@ async fn upload_tasting_photo(
     Err(data["error"]
         .as_str()
         .unwrap_or(if status == 413 {
-            "This photo is too large. The limit is 12 MiB."
+            "Biletet er for stort. Grensa er 12 MiB."
         } else {
-            "Could not upload the photo. Try again."
+            "Fekk ikkje lasta opp biletet. Prøv igjen."
         })
         .to_string())
 }

@@ -1,5 +1,5 @@
-use axum::extract::{Path, Query, State};
 use axum::Json;
+use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -22,6 +22,7 @@ pub struct CreateBeerRequest {
 pub struct BeerResponse {
     pub id: Uuid,
     pub brewery_id: Uuid,
+    pub brewery_name: String,
     pub name: String,
     pub style: Option<String>,
     pub abv: Option<f64>,
@@ -32,12 +33,16 @@ pub struct BeerResponse {
 pub struct BeerDetailResponse {
     pub id: Uuid,
     pub brewery_id: Uuid,
+    pub brewery_name: String,
     pub name: String,
     pub style: Option<String>,
     pub abv: Option<f64>,
     pub description: Option<String>,
     pub average_score: Option<f64>,
     pub rating_count: i64,
+    pub total_tastings: i64,
+    pub brewery_city: Option<String>,
+    pub brewery_country: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,7 +60,9 @@ pub async fn create_beer(
     Json(req): Json<CreateBeerRequest>,
 ) -> Result<(axum::http::StatusCode, Json<BeerResponse>), ApiError> {
     if req.name.is_empty() || req.name.len() > 200 {
-        return Err(ApiError::Validation("Beer name must be 1-200 characters".into()));
+        return Err(ApiError::Validation(
+            "Beer name must be 1-200 characters".into(),
+        ));
     }
     if let Some(abv) = req.abv {
         validation::validate_abv(abv)?;
@@ -81,6 +88,7 @@ pub async fn create_beer(
         Json(BeerResponse {
             id: beer.id,
             brewery_id: beer.brewery_id,
+            brewery_name: beer.brewery_name,
             name: beer.name,
             style: beer.style,
             abv: beer.abv,
@@ -93,8 +101,17 @@ pub async fn list_beers(
     State(state): State<AppState>,
     Query(params): Query<BeerListParams>,
 ) -> Result<Json<Vec<BeerResponse>>, ApiError> {
-    let limit = params.limit.unwrap_or(20).min(100);
-    let offset = params.offset.unwrap_or(0);
+    let limit = params.limit.unwrap_or(20).clamp(1, 100);
+    let offset = params.offset.unwrap_or(0).max(0);
+    if params
+        .search
+        .as_ref()
+        .is_some_and(|q| q.chars().count() > 200)
+    {
+        return Err(ApiError::Validation(
+            "Search is limited to 200 characters".into(),
+        ));
+    }
 
     let beers = db::beers::list_beers(
         &state.pool,
@@ -112,6 +129,7 @@ pub async fn list_beers(
             .map(|b| BeerResponse {
                 id: b.id,
                 brewery_id: b.brewery_id,
+                brewery_name: b.brewery_name,
                 name: b.name,
                 style: b.style,
                 abv: b.abv,
@@ -134,11 +152,15 @@ pub async fn get_beer(
     Ok(Json(BeerDetailResponse {
         id: beer.id,
         brewery_id: beer.brewery_id,
+        brewery_name: beer.brewery_name,
         name: beer.name,
         style: beer.style,
         abv: beer.abv,
         description: beer.description,
         average_score: aggregate.average_score,
         rating_count: aggregate.rating_count.unwrap_or(0),
+        total_tastings: db::tastings::count_beer_tastings(&state.pool, id).await?,
+        brewery_city: beer.brewery_city,
+        brewery_country: beer.brewery_country,
     }))
 }

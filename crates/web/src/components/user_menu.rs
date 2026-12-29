@@ -52,14 +52,14 @@ pub fn UserMenu(
                     let on_nav_add = on_nav.clone();
                     let on_nav_tastings = on_nav.clone();
                     view! {
-                        <button type="button" aria-expanded=move || menu_open.get() aria-controls="account-menu" class="user-menu-trigger logged-in" on:click=toggle_menu>
+                        <button type="button" aria-expanded=move || menu_open.get().to_string() aria-controls="account-menu" class="user-menu-trigger logged-in" on:click=toggle_menu>
                             <span class="user-avatar">"👤"</span>
                             <span class="user-name">{display}</span>
                             <span class="dropdown-arrow">{move || if menu_open.get() { "▲" } else { "▼" }}</span>
                         </button>
                         <div id="account-menu" class="user-dropdown" class:open=move || menu_open.get()>
-                            <button type="button" class="dropdown-item" on:click=move |_| { close_menu(); on_nav_add("rate-beer"); }>"🍺 Rate a Beer"</button>
-                            <button type="button" class="dropdown-item" on:click=move |_| { close_menu(); on_nav_tastings("my-tastings"); }>"📝 My Tastings"</button>
+                            <button type="button" class="dropdown-item" on:click=move |_| { close_menu(); on_nav_add("rate-beer"); }>"🍺 Registrer smaking"</button>
+                            <button type="button" class="dropdown-item" on:click=move |_| { close_menu(); on_nav_tastings("my-tastings"); }>"📝 Dagbok"</button>
                             <div class="dropdown-divider"></div>
                             <button type="button" class="dropdown-item" on:click=move |_| { close_menu(); on_nav_profile("profile"); }>"⚙️ Profile"</button>
                             <button type="button" class="dropdown-item" on:click=move |_| { close_menu(); crate::pages::login::set_autologon(false); set_token.set(None); }>"🚪 Sign Out"</button>
@@ -69,7 +69,7 @@ pub fn UserMenu(
                     let on_nav_login = on_nav.clone();
                     let on_nav_register = on_nav.clone();
                     view! {
-                        <button type="button" aria-expanded=move || menu_open.get() aria-controls="account-menu" class="user-menu-trigger logged-out" on:click=toggle_menu>
+                        <button type="button" aria-expanded=move || menu_open.get().to_string() aria-controls="account-menu" class="user-menu-trigger logged-out" on:click=toggle_menu>
                             <span class="user-avatar">"👤"</span>
                             <span class="user-name">"Sign In"</span>
                             <span class="dropdown-arrow">{move || if menu_open.get() { "▲" } else { "▼" }}</span>

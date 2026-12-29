@@ -185,7 +185,7 @@ pub fn IdentityFinish(token: WriteSignal<Option<String>>) -> impl IntoView {
     view! { <div class="page"><h2>"Confirm your bjoroy.me identity"</h2>
         <Suspense fallback=||view!{<p>"Checking verification…"</p>}>
         {move || pending.get().map(|result|match &*result {
-            Ok(p)=>view!{<p>{if p.linking {format!("Link bjoroy.me identity {} to your Open Tappd account {}?",p.identity_name,p.username.as_deref().unwrap_or(""))}else{format!("Continue signing in as {}?",p.identity_name)}}</p>
+            Ok(p)=>view!{<p>{if p.linking {format!("Link bjoroy.me identity {} to your Open Drinks account {}?",p.identity_name,p.username.as_deref().unwrap_or(""))}else{format!("Continue signing in as {}?",p.identity_name)}}</p>
                 <p>"No tastings or notes are shared with Sprøyt. Recovery sign-in remains available."</p>}.into_any(),
             Err(e)=>view!{<p class="error" role="alert">{e.to_string()}</p>}.into_any()
         })}

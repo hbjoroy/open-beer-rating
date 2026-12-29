@@ -29,7 +29,7 @@ fn AppShell() -> impl IntoView {
     let query = use_query_map();
     let location = use_location();
     let auth_success =
-        Callback::new(move |()| go.run(safe_next(query.read().get("next").as_deref()).to_string()));
+        Callback::new(move |()| go.run(safe_next(query.read_untracked().get("next").as_deref()).to_string()));
     provide_context(HomePageNav {
         is_logged_in: Signal::derive(move || token.get().is_some()),
     });
@@ -138,27 +138,23 @@ fn AppShell() -> impl IntoView {
         <div class="app">
             <a class="skip-link" href="#main-content">"Skip to main content"</a>
             <header class="header">
-                <A href="/" attr:class="logo" exact=true>"Open Tappd"</A>
-                <nav class="nav" aria-label="Primary navigation">
-                    <A href="/" exact=true attr:class="nav-link">"Home"</A>
-                    <A href="/beers" attr:class="nav-link">"Beers"</A>
-                    <A href="/tastings/new" exact=true attr:class="nav-link">"Add tasting"</A>
-                    <A href="/sessions" attr:class="nav-link">"Sessions"</A>
-                    <A href="/tastings" exact=true attr:class="nav-link">"My tastings"</A>
-                </nav>
+                <A href="/" attr:class="logo" exact=true><svg viewBox="0 0 28 32" aria-hidden="true"><path d="M14 2Q3 14 3 20a11 10 0 0 0 22 0Q25 14 14 2ZM4 19q4-4 10 0t10 0"/></svg>"Open Drinks"</A>
+                <JourneyNav mobile=false />
                 <div class="header-account"><components::user_menu::UserMenu token=token set_token=set_token on_navigate=on_navigate /></div>
             </header>
             {move || active_session.get().map(|session| view! {
                 <aside class="global-session-banner" aria-label="Selected tasting session">
-                    <span>"New tastings use " <strong>{session.name}</strong></span>
-                    <button type="button" class="btn-text" on:click=move |_| set_active_session.set(None)>"Use no session"</button>
+                    <span>"Føreslått gruppe · " <strong>{session.name}</strong></span>
+                    <button type="button" class="btn-text" on:click=move |_| set_active_session.set(None)>"Fjern forslag"</button>
                 </aside>
             })}
             <main id="main-content" class="content" tabindex="-1">
                 <Routes fallback=|| view! {
                     <div class="page"><h1>"Page not found"</h1><p>"This address does not match a page."</p><A href="/">"Go home"</A></div>
                 }>
-                    <Route path=path!("/") view=pages::home::HomePage />
+                    <Route path=path!("/") view=move || move || if token.get().is_some() {
+                        view!{<pages::beer_list::BeerListPage token=token/>}.into_any()
+                    } else {view!{<pages::home::HomePage/>}.into_any()} />
                     <Route path=path!("/login") view=move || view! {
                         <pages::login::LoginPage token=set_token on_success=move || auth_success.run(()) />
                     } />
@@ -166,18 +162,18 @@ fn AppShell() -> impl IntoView {
                         <pages::register::RegisterPage token=set_token on_success=move || auth_success.run(()) />
                     } />
                     <Route path=path!("/beers") view=move || view! {
-                        <pages::beer_list::BeerListPage token=token on_view_beer=move |id: String| go.run(format!("/beers/{id}")) on_add_beer=move || go.run("/beers/new".to_string()) />
+                        <pages::beer_list::BeerListPage token=token />
                     } />
                     <Route path=path!("/beers/new") view=move || view! { <pages::add_beer::AddBeerPage token=token /> } />
                     <Route path=path!("/beers/:id") view=move || {
                         let params = use_params_map();
                         move || {
                             let id = params.read().get("id").unwrap_or_default();
-                            view! { <pages::beer_detail::BeerDetailPage beer_id=id token=token on_back=move || go.run("/beers".to_string()) /> }
+                            view! { <pages::beer_detail::BeerDetailPage beer_id=id token=token /> }
                         }
                     } />
                     <Route path=path!("/tastings/new") view=move || view! {
-                        <pages::rate_beer::RateBeerPage token=token active_session=active_session set_active_session=set_active_session />
+                        <pages::rate_beer::RateBeerPage token=token active_session=active_session />
                     } />
                     <Route path=path!("/tastings") view=move || view! { <pages::my_tastings::MyTastingsPage token=token /> } />
                     <Route path=path!("/sessions") view=move || view! {
@@ -189,14 +185,8 @@ fn AppShell() -> impl IntoView {
                     <Route path=path!("/account") view=move || view! { <pages::profile::ProfilePage token=token /> } />
                 </Routes>
             </main>
-            <nav class="bottom-nav" aria-label="Mobile navigation">
-                <A href="/" exact=true attr:class="bottom-nav-item"><span class="bottom-nav-icon" aria-hidden="true">"⌂"</span><span class="bottom-nav-label">"Home"</span></A>
-                <A href="/beers" attr:class="bottom-nav-item"><span class="bottom-nav-icon" aria-hidden="true">"≡"</span><span class="bottom-nav-label">"Beers"</span></A>
-                <A href="/tastings/new" exact=true attr:class="bottom-nav-item"><span class="bottom-nav-icon" aria-hidden="true">"+"</span><span class="bottom-nav-label">"Add tasting"</span></A>
-                <A href="/sessions" attr:class="bottom-nav-item"><span class="bottom-nav-icon" aria-hidden="true">"◎"</span><span class="bottom-nav-label">"Sessions"</span></A>
-                <A href="/tastings" exact=true attr:class="bottom-nav-item"><span class="bottom-nav-icon" aria-hidden="true">"▤"</span><span class="bottom-nav-label">"My tastings"</span></A>
-            </nav>
-            <footer class="footer"><p>"Open Tappd — your private beer journal"</p><p class="privacy-note">"Your data is yours. Private by default."</p></footer>
+            <JourneyNav mobile=true />
+            <footer class="footer"><p>"Open Drinks — your private beer journal"</p><p class="privacy-note">"Your data is yours. Private by default."</p></footer>
         </div>
     }
 }
@@ -269,6 +259,29 @@ async fn validate_session(token: &str, id: &str) -> Option<ActiveSession> {
         name: session.name,
     })
 }
+#[component]
+fn JourneyNav(mobile: bool) -> impl IntoView {
+    let location = use_location();
+    view! {
+        <nav class=if mobile {"bottom-nav"}else{"nav"} lang="nn" aria-label="Hovudmeny">
+            {[
+                ("/beers","Finn øl","M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6"),
+                ("/tastings","Dagbok","M5 3h15v18H5a2 2 0 0 1 0-4h15M5 3v14M9 8h7M9 12h5"),
+                ("/tastings/new","Registrer","M4 12h16M12 4v16"),
+                ("/sessions","Saman","M12 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM1 21a7 7 0 0 1 14 0M16 5a3 3 0 0 1 0 6M17 14q6 0 6 7")
+            ].into_iter().map(|(href,label,path)|view!{
+                <a href=href class=if mobile {"bottom-nav-item"}else{"nav-link"} aria-current=move || {
+                    let current=location.pathname.get();
+                    (current==href || (href=="/beers" && (current=="/" || current.starts_with("/beers/")))).then_some("page")
+                }>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d=path/></svg>
+                    <span>{label}</span>
+                </a>
+            }).collect_view()}
+        </nav>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::safe_next;

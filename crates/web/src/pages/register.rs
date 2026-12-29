@@ -76,7 +76,7 @@ pub fn RegisterPage(
             {move || match phase.get() {
                 Phase::Form => view! {
                     <div>
-                        <p class="privacy-note">"Email is optional. You can use Open Tappd pseudonymously."</p>
+                        <p class="privacy-note">"Email is optional. You can use Open Drinks pseudonymously."</p>
                         <p class="privacy-note">"A passkey (fingerprint/face/PIN) will be your login method."</p>
 
                         <form on:submit=on_submit.clone()>

@@ -1,3 +1,16 @@
+# Mobile tasting submissions
+
+Run the explicit migrator before deploying the API, then release the web client.
+`20261229000001_tasting_submission.sql` adds one nullable UUID and a partial
+unique index per account. Existing rows and clients omit the key. The previous
+API can run with this schema, but cannot deduplicate retries.
+
+The client keeps one submission ID per draft in the current tab. Replaying
+an unchanged submission returns the original tasting ID with HTTP 200.
+A changed payload with the same ID returns 409. A new submission returns 201.
+There is no automatic retry queue. The key lives on the tasting, so deleting
+it also removes the replay guard. Photos are uploaded separately by tasting ID.
+
 # Shared catalog and Untappd import - 2026-10-29
 
 This section supersedes the location-ownership rules in the older rollout below.
