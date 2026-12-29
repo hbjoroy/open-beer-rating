@@ -19,3 +19,5 @@ js-sys = "0.3"
 console_error_panic_hook = "0.1"
 getrandom = { version = "0.2", features = ["js"] }
 uuid = { workspace = true, features = ["js"] }
+rxing = { version = "0.9.4", default-features = false, features = ["oned", "qrcode", "decoders", "encoders", "encoding_rs", "wasm_support"] }
+url = "2"

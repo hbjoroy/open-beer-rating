@@ -1,3 +1,4 @@
+use super::product_scan::{LinkCode, Lookup, ProductScan};
 use leptos::prelude::*;
 use leptos_router::hooks::{use_navigate, use_query_map};
 use serde::Deserialize;
@@ -156,6 +157,7 @@ pub(super) fn Catalog(
             );
         }
     };
+    let state = RwSignal::new(Lookup::Idle);
     let input = change.clone();
     let refresh = RwSignal::new(0u32);
     let generation = RwSignal::new(0u64);
@@ -185,12 +187,19 @@ pub(super) fn Catalog(
         <div class="find-field">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
             <input type="search" aria-label="Søk etter øl, bryggeri eller stil" placeholder="Øl, bryggeri eller stil" maxlength="200"
-                prop:value=move || search.get() on:input=move |ev| input(event_target_value(&ev),1) />
+                prop:value=move || search.get() on:input=move |ev| {
+                    if matches!(state.get_untracked(),Lookup::Match(_)|Lookup::Message(_)) {state.set(Lookup::Idle);}
+                    input(event_target_value(&ev),1);
+                } />
         </div>
-        <Show when=move || pick.is_none() && token.get().is_some() && search.get().is_empty() && page()==1>
+        <ProductScan state token search find=Callback::new(move |value|change.with_value(|go|go(value,1)))/>
+        <Show when=move ||matches!(state.get(),Lookup::Idle) && pick.is_none() && token.get().is_some() && search.get().is_empty() && page()==1>
             <RecentBeer token=token />
         </Show>
-        {move || match results.get() {
+        {move ||match state.get(){
+            Lookup::Match(beer)=>view!{<BeerRows beers=vec![beer] token pick q=search.get_untracked() number=untrack(page) state/>}.into_any(),
+            Lookup::Busy=>().into_any(),
+            _=>match results.get() {
             None => view!{<p role="status">"Søkjer …"</p>}.into_any(),
             Some(Err(message)) => view!{<p role="alert">{message}</p><button on:click=move |_| refresh.update(|n|*n+=1)>"Prøv igjen"</button>}.into_any(),
             Some(Ok(mut beers)) => {
@@ -204,7 +213,7 @@ pub(super) fn Catalog(
                         {(pick.is_none() && token.get().is_some()).then(||view!{<a href="/beers/new">"Legg til øl"</a>})}
                     </div>
                     {if beers.is_empty() {view!{<p>"Prøv ein del av namnet eller søk på bryggeriet."</p>}.into_any()} else {
-                        view!{<BeerRows beers=beers token=token pick=pick q=q number=number/>}.into_any()
+                        view!{<BeerRows beers=beers token=token pick=pick q=q number=number state/>}.into_any()
                     }}
                     {(next || number>1).then(||view!{
                         <nav class="journey-pages" aria-label="Sider">
@@ -215,7 +224,7 @@ pub(super) fn Catalog(
                     })}
                 }.into_any()
             }
-        }}
+        }}}
     }
 }
 
@@ -238,6 +247,7 @@ fn RecentBeer(token: ReadSignal<Option<String>>) -> impl IntoView {
 
 #[component]
 fn BeerRows(
+    state: RwSignal<Lookup>,
     beers: Vec<Beer>,
     token: ReadSignal<Option<String>>,
     pick: Option<Callback<Beer>>,
@@ -267,6 +277,7 @@ fn BeerRows(
                     <span>{beer.brewery_name.clone()}</span><small>{beer.description()}</small>
                 </span>
             };
+            let product=beer.clone();
             view!{<li>{match pick {
                 Some(pick)=>view!{<button type="button" class="beer-hit" on:click=move |_|pick.run(beer.clone())>{identity}<span>"›"</span></button>}.into_any(),
                 None=>view!{
@@ -280,7 +291,7 @@ fn BeerRows(
                     </a>
                     <a class="fast-add" aria-label=label href=add>"+"</a>
                 }.into_any(),
-            }}</li>}
+            }}<LinkCode state token beer=product/></li>}
         }).collect_view()}</ul>
         <Suspense>{move || personal.get().is_some_and(|v|matches!(&*v,Some(Err(_)))).then(||view!{
             <p role="alert">"Fekk ikkje henta dine poeng. "<button on:click=move |_|personal.refetch()>"Prøv igjen"</button></p>

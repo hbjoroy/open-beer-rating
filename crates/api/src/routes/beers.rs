@@ -1,5 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use open_tappd_domain::codes::Product;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -85,15 +86,7 @@ pub async fn create_beer(
 
     Ok((
         axum::http::StatusCode::CREATED,
-        Json(BeerResponse {
-            id: beer.id,
-            brewery_id: beer.brewery_id,
-            brewery_name: beer.brewery_name,
-            name: beer.name,
-            style: beer.style,
-            abv: beer.abv,
-            description: beer.description,
-        }),
+        Json(BeerResponse::from(beer)),
     ))
 }
 
@@ -123,20 +116,7 @@ pub async fn list_beers(
     )
     .await?;
 
-    Ok(Json(
-        beers
-            .into_iter()
-            .map(|b| BeerResponse {
-                id: b.id,
-                brewery_id: b.brewery_id,
-                brewery_name: b.brewery_name,
-                name: b.name,
-                style: b.style,
-                abv: b.abv,
-                description: b.description,
-            })
-            .collect(),
-    ))
+    Ok(Json(beers.into_iter().map(BeerResponse::from).collect()))
 }
 
 pub async fn get_beer(
@@ -163,4 +143,64 @@ pub async fn get_beer(
         brewery_city: beer.brewery_city,
         brewery_country: beer.brewery_country,
     }))
+}
+
+fn validated_gtin(raw: &str) -> Result<String, ApiError> {
+    open_tappd_domain::codes::gtin(raw)
+        .ok_or_else(|| ApiError::Validation("Ugyldig strekkode".into()))
+}
+
+pub async fn lookup_product(
+    State(state): State<AppState>,
+    Json(product): Json<Product>,
+) -> Result<Json<Option<BeerResponse>>, ApiError> {
+    let id = match product {
+        Product::Beer(id) => Some(id),
+        Product::Gtin(code) => db::beers::by_gtin(&state.pool, &validated_gtin(&code)?).await?,
+        Product::Untappd(id) if id > 0 => db::beers::by_untappd_id(&state.pool, id).await?,
+        Product::Untappd(_) => return Err(ApiError::Validation("Ugyldig øl-ID".into())),
+    };
+    let Some(id) = id else { return Ok(Json(None)) };
+    Ok(Json(
+        db::beers::get_beer(&state.pool, id)
+            .await?
+            .map(BeerResponse::from),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct LinkProduct {
+    gtin: String,
+}
+
+pub async fn link_product(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<LinkProduct>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    let gtin = validated_gtin(&req.gtin)?;
+    db::beers::get_beer(&state.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Fann ikkje ølet".into()))?;
+    if !db::beers::link_product(&state.pool, id, &gtin).await? {
+        return Err(ApiError::Conflict(
+            "Strekkoden er allereie knytt til eit anna øl.".into(),
+        ));
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+impl From<db::beers::BeerRow> for BeerResponse {
+    fn from(beer: db::beers::BeerRow) -> Self {
+        Self {
+            id: beer.id,
+            brewery_id: beer.brewery_id,
+            brewery_name: beer.brewery_name,
+            name: beer.name,
+            style: beer.style,
+            abv: beer.abv,
+            description: beer.description,
+        }
+    }
 }

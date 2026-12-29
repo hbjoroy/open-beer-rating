@@ -1539,3 +1539,152 @@ async fn interrupted_submissions_are_account_scoped_and_retry_safe(pool: PgPool)
         StatusCode::CREATED
     );
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires dedicated PostgreSQL test server"]
+async fn preview_does_not_join_or_disclose_private_context(pool: PgPool) {
+    let app = app(pool);
+    let (_, host, _) = user(&app, "arranger").await;
+    let (_, guest, _) = user(&app, "latecomer").await;
+    let loc = location(&app, &host).await;
+    let group = session(&app, &host, &loc, "participants").await;
+    let code = group["join_code"].as_str().unwrap().to_lowercase();
+    let url = format!("/api/tasting-sessions/{}", group["id"].as_str().unwrap());
+    let preview = "/api/tasting-sessions/preview";
+    let input = json!({"code": format!(" {}-{} ",&code[..3],&code[3..])});
+    assert_eq!(
+        request(&app, "POST", preview, None, input.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, data) = request(&app, "POST", preview, Some(&guest), input.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        data,
+        json!({"name":group["name"],"started_at":group["started_at"]})
+    );
+    assert_eq!(
+        request(&app, "GET", &url, Some(&guest), Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/api/tasting-sessions/join",
+                Some(&guest),
+                input.clone()
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+    }
+    let (_, data) = request(&app, "GET", &url, Some(&guest), Value::Null).await;
+    assert_eq!(data["participants"].as_array().unwrap().len(), 2);
+    assert!(
+        request(
+            &app,
+            "POST",
+            &format!("{url}/end"),
+            Some(&host),
+            Value::Null
+        )
+        .await
+        .0
+        .is_success()
+    );
+    assert_eq!(
+        request(&app, "POST", preview, Some(&guest), input).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires dedicated PostgreSQL test server"]
+async fn product_lookup_uses_shared_catalog_without_overwriting_links(pool: PgPool) {
+    let app = app(pool.clone());
+    let id = beer(&pool).await;
+    let other:Uuid=sqlx::query_scalar("INSERT INTO beers(name,brewery_id,untappd_id) SELECT 'Other',brewery_id,142 FROM beers WHERE id=$1 RETURNING id")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    let (_, a, _) = user(&app, "scanner").await;
+    let (_, b, _) = user(&app, "reader").await;
+    let lookup = "/api/products/lookup";
+    let url = format!("/api/beers/{id}/gtins");
+    let code = json!({"gtin":"036000291452"});
+    assert_eq!(
+        request(&app, "POST", lookup, None, code.clone()).await,
+        (StatusCode::OK, Value::Null)
+    );
+    assert_eq!(
+        request(&app, "PUT", &url, None, code.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&app, "PUT", &url, Some(&a), json!({"gtin":"036000291459"}))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for token in [&a, &b] {
+        assert_eq!(
+            request(&app, "PUT", &url, Some(token), code.clone())
+                .await
+                .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        request(
+            &app,
+            "PUT",
+            &format!("/api/beers/{other}/gtins"),
+            Some(&b),
+            code
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    for query in [json!({"gtin":"0036000291452"}), json!({"beer":id})] {
+        assert_eq!(
+            request(&app, "POST", lookup, None, query).await.1["id"],
+            json!(id)
+        );
+    }
+    assert_eq!(
+        request(&app, "POST", lookup, None, json!({"untappd":142}))
+            .await
+            .1["id"],
+        json!(other)
+    );
+    let other_url = format!("/api/beers/{other}/gtins");
+    let fresh = json!({"gtin":"96385074"});
+    let (first, second) = tokio::join!(
+        request(&app, "PUT", &url, Some(&a), fresh.clone()),
+        request(&app, "PUT", &other_url, Some(&b), fresh.clone())
+    );
+    assert!(matches!(
+        (first.0, second.0),
+        (StatusCode::NO_CONTENT, StatusCode::CONFLICT)
+            | (StatusCode::CONFLICT, StatusCode::NO_CONTENT)
+    ));
+    let winner = if first.0 == StatusCode::NO_CONTENT {
+        id
+    } else {
+        other
+    };
+    assert_eq!(
+        request(&app, "POST", lookup, None, fresh).await.1["id"],
+        json!(winner)
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM beers")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        2
+    );
+}

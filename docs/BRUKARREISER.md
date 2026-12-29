@@ -1,4 +1,4 @@
-# Open Drinks · prøving av dei to første reisene
+# Open Drinks · brukarreiser og utprøving
 
 ## 1 · Registrer med éi hand
 
@@ -12,7 +12,7 @@ Du står ved hylla med kort tid til å velje. Søk etter Nordlys. Samanlikn bryg
 
 Prøv òg to ord i motsett rekkjefølgje, teikna ø og %, rask endring av søket og retur frå side to. I registreringsveljaren skal verken eigne poeng eller snitt påverke vurderinga.
 
-## Neste utprøving · innmelding først
+## 3 · Bli med når arrangementet er i gang
 
 **Festival og sein ankomst har svært høgt tidspress.** Verten har allereie starta. Ein har éi hand fri, andre ventar, lyset varierer og det er vanskeleg å høyre koden. Skil denne situasjonen frå å opprette ei gruppe i ro og mak.
 
@@ -33,3 +33,11 @@ Avklar invitasjonsformat, tilgang og utløp med Sprøyt og bruk eksisterande bjo
 | Nettsøk | Tilby frivillig søk etter stadfesta produkttekst når katalogen manglar treff. Vis kjelde. | Send aldri bilete, stad, konto eller private notat automatisk. Be om stadfesting før oppretting. |
 
 Bruk den same treffrada og same pluss for alle vegar. Be om kamera først når brukaren vel skanning. Ha skriving tilgjengeleg ved nekta tilgang, dårleg lys, blank etikett eller tregt nett. Samanlikn med tekstsøk på tid til rett øl, feilval og duplikat. Ingen av desse oppslaga er kopla til eksterne tenester i første etappe.
+
+## Slik prøver vi innmelding og skanning lokalt
+
+- Verten opnar Saman → Vis QR og kode. Bruk ein testgjest i ei anna fane eller på ei anna eining. Prøv lenkja som utlogga, ein feilstava kode og eit bilete av heile QR-koden. Namn og starttid skal visast før «Bli med». Gjenta innmeldinga og sjekk at gjesten berre står éin gong.
+- Trykk «Registrer i gruppa», vel øl og sjekk delingsteksten ved lagring. Opne deretter ei ny smaking utan gruppe. Legg inn poeng, gå frå utkastet, og vel «Registrer i gruppa» på nytt. Prøv begge svara på spørsmålet om deling. Sjekk at poenga står att og at notatet berre er synleg for deg.
+- Skann via Finn øl eller Registrer. Ta eit bilete med bakkameraet, vel eit lagra bilete eller skriv koden. EAN-8, EAN-13 og UPC-A blir lesne lokalt med rxing. Oppslaget godtek òg GTIN-14 som tekst, GS1-lenkjer med /01/, Open Drinks-lenkjer og øllenker frå Untappd når ID-en finst i katalogen.
+- Ved ukjend strekkode må ein innlogga brukar søkje fram rett variant og stadfeste koplinga for alle. Kontroller at ein annan konto får same treff, at ein konflikt aldri flyttar koden, og at det ikkje kjem eit nytt øl i katalogen. Før produksjonssetjing bør vi avklare kven som kan rette ei feilkopling.
+- Etikettlesing brukar TextDetector der nettlesaren tilbyr det. Prøv òg å lime inn tekst frå mobilen. Rediger søkjeorda i det vanlege søkjefeltet. Berre den som trykkjer på Google-lenkja startar eit eksternt søk. Skannaren sender aldri sjølve biletet. Automatisk produkttolking frå nettresultat og integrasjon med Sprøyt står att.

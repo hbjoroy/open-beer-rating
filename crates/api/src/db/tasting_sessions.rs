@@ -179,15 +179,23 @@ pub async fn join_session(
     pool: &PgPool,
     session_id: Uuid,
     user_id: Uuid,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO session_participants (session_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+) -> Result<bool, sqlx::Error> {
+    // Serialize joining against ending a session. Repeat joins still succeed.
+    sqlx::query_scalar(
+        r#"
+        WITH active AS (
+            SELECT id FROM tasting_sessions WHERE id = $1 AND ended_at IS NULL FOR SHARE
+        ), joined AS (
+            INSERT INTO session_participants (session_id, user_id)
+            SELECT id, $2 FROM active ON CONFLICT DO NOTHING
+        )
+        SELECT EXISTS (SELECT 1 FROM active)
+        "#,
     )
     .bind(session_id)
     .bind(user_id)
-    .execute(pool)
-    .await?;
-    Ok(())
+    .fetch_one(pool)
+    .await
 }
 
 pub async fn leave_session(

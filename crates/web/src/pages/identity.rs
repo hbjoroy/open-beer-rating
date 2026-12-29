@@ -27,6 +27,22 @@ async fn post(path: &str, token: Option<String>) -> Result<serde_json::Value, St
     }
 }
 
+const INVITATION_KEY: &str = "open_drinks_pending_invitation";
+
+fn invitation_from_next(next: &str) -> Option<String> {
+    let query = next.strip_prefix("/sessions?")?;
+    let mut codes = url::form_urlencoded::parse(query.as_bytes()).filter(|(key, _)| key == "code");
+    let code = open_tappd_domain::codes::invitation(&codes.next()?.1)?;
+    codes.next().is_none().then_some(code)
+}
+
+fn take_invitation() -> Option<String> {
+    let storage = window().session_storage().ok()??;
+    let code = storage.get_item(INVITATION_KEY).ok()??;
+    storage.remove_item(INVITATION_KEY).ok()?;
+    open_tappd_domain::codes::invitation(&code)
+}
+
 #[component]
 pub fn IdentityButton(
     #[prop(optional)] token: Option<ReadSignal<Option<String>>>,
@@ -45,7 +61,13 @@ pub fn IdentityButton(
     });
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    let query = leptos_router::hooks::use_query_map();
     let start = move |_| {
+        let invitation = query
+            .read_untracked()
+            .get("next")
+            .as_deref()
+            .and_then(invitation_from_next);
         busy.set(true);
         error.set(None);
         leptos::task::spawn_local(async move {
@@ -65,6 +87,13 @@ pub fn IdentityButton(
                     if let Some(url) = body["url"].as_str()
                         && let Some(window) = web_sys::window()
                     {
+                        let _ = take_invitation();
+                        if token.is_none()
+                            && let Some(code) = invitation
+                            && let Ok(Some(storage)) = window.session_storage()
+                        {
+                            let _ = storage.set_item(INVITATION_KEY, &code);
+                        }
                         let _ = window.location().set_href(url);
                     }
                 }
@@ -151,7 +180,10 @@ pub fn IdentityFinish(token: WriteSignal<Option<String>>) -> impl IntoView {
         let navigate = cancel_navigate.clone();
         leptos::task::spawn_local(async move {
             match post("/api/identity/cancel", None).await {
-                Ok(_) => navigate("/login", Default::default()),
+                Ok(_) => {
+                    let _ = take_invitation();
+                    navigate("/login", Default::default());
+                }
                 Err(e) => {
                     error.set(Some(e));
                     busy.set(false);
@@ -172,7 +204,8 @@ pub fn IdentityFinish(token: WriteSignal<Option<String>>) -> impl IntoView {
                             super::login::store_username(&name);
                         }
                         token.set(Some(jwt.into()));
-                        navigate("/account", Default::default());
+                        let next = take_invitation().map(|code| format!("/sessions?code={code}"));
+                        navigate(next.as_deref().unwrap_or("/account"), Default::default());
                     }
                 }
                 Err(e) => {
@@ -196,4 +229,23 @@ pub fn IdentityFinish(token: WriteSignal<Option<String>>) -> impl IntoView {
         {move ||error.get().map(|e|view!{<p class="error" role="alert">{e}</p>})}
         <p><button type="button" class="btn btn-secondary" disabled=move ||busy.get() on:click=cancel>"Cancel and return to sign in"</button></p>
     </div> }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::invitation_from_next;
+    #[test]
+    fn only_carries_a_single_local_invitation_through_login() {
+        assert_eq!(
+            invitation_from_next("/sessions?code=fj7-k9t&page=1").as_deref(),
+            Some("FJ7K9T")
+        );
+        for bad in [
+            "//evil.test/sessions?code=FJ7K9T",
+            "/sessions?code=FJ7K9T%26foo",
+            "/sessions?code=ABC234&code=FJ7K9T",
+        ] {
+            assert_eq!(invitation_from_next(bad), None);
+        }
+    }
 }

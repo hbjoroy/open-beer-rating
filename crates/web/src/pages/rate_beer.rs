@@ -107,7 +107,9 @@ pub fn RateBeerPage(
     let query = use_query_map();
     let navigate = leptos_router::hooks::use_navigate();
     let clear_link = Callback::new(move |()| {
-        if query.read_untracked().get("beer").is_some() {
+        if query.read_untracked().get("beer").is_some()
+            || query.read_untracked().get("group").is_some()
+        {
             navigate(
                 "/tastings/new",
                 leptos_router::NavigateOptions {
@@ -164,7 +166,7 @@ pub fn RateBeerPage(
             &key,
             &TastingDraft {
                 search: search_query.get(),
-                group: group.get(),
+                group: selected_beer.get().and_then(|_| group.get()),
                 submission_id: Some(submission.get()),
                 beer: selected_beer.get(),
                 score: selected_score.get(),
@@ -189,7 +191,7 @@ pub fn RateBeerPage(
             || selected_serving.get_untracked().is_some()
             || !notes.get_untracked().is_empty()
             || selected_photo.get_untracked().is_some()
-            || group.get_untracked().is_some()
+            || (selected_beer.get_untracked().is_some() && group.get_untracked().is_some())
             || show_quick_add.get_untracked()
     };
     let choose = move |beer: Beer| {
@@ -255,6 +257,30 @@ pub fn RateBeerPage(
                     last_place.set(place);
                 }
             });
+        }
+    });
+    let group_request = Memo::new(move |_| query.read().get("group"));
+    let group_offer = RwSignal::new(None::<ActiveSession>);
+    Effect::new(move |_| {
+        group_offer.set(None);
+        let Some(id) = group_request.get() else {
+            return;
+        };
+        if token.get().is_none() || loading_groups.get() {
+            return;
+        }
+        let Some(target) = sessions.get().into_iter().find(|s| s.id == id) else {
+            set_error.set(Some("Gruppa er ikkje tilgjengeleg. Sjekk medlemskapet ditt eller hald fram i eiga dagbok.".into()));
+            clear_link.run(());
+            return;
+        };
+        if (selected_beer.get_untracked().is_some() || has_edits())
+            && group.get_untracked().is_none_or(|g| g.id != id)
+        {
+            group_offer.set(Some(target));
+        } else {
+            group.set(Some(target));
+            clear_link.run(());
         }
     });
 
@@ -497,9 +523,10 @@ pub fn RateBeerPage(
     };
 
     let unavailable_group = move || {
-        group
-            .get()
-            .is_some_and(|g| !sessions.get().iter().any(|s| s.id == g.id))
+        group_request.get().is_some()
+            || group
+                .get()
+                .is_some_and(|g| !sessions.get().iter().any(|s| s.id == g.id))
     };
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -682,6 +709,18 @@ pub fn RateBeerPage(
 
             {move || loading_beer.get().then(|| view! { <p role="status">"Hentar ølet …"</p> })}
 
+            {move || (group_request.get().is_some() && loading_groups.get()).then(||view!{<p role="status">"Kontrollerer gruppa …"</p>})}
+            {move || group_offer.get().map(|target|view!{
+                <section class="personal">
+                    <h2>"Uferdig smaking"</h2>
+                    <p>{format!("Vil du dele utkastet med {} når du lagrar? Notatet er privat.",target.name)}</p>
+                    <button type="button" on:click=move |_|clear_link.run(())>"Hald fram utan å byte"</button>
+                    <button type="button" on:click=move |_|{group.set(Some(target.clone()));clear_link.run(());}>"Bruk gruppa"</button>
+                </section>
+            })}
+            {move || group.get().filter(|_|selected_beer.get().is_none() && group_offer.get().is_none()).map(|g|view!{
+                <div class="group-destination"><strong>{g.name}</strong><button type="button" on:click=move |_|group.set(None)>"Fjern gruppe"</button></div>
+            })}
             {move || pending.get().filter(|_| token.get().is_some()).map(|beer|view!{
                 <section class="personal">
                     <h2>"Uferdig smaking"</h2>
@@ -695,7 +734,7 @@ pub fn RateBeerPage(
                     }>"Forkast utkastet og byt øl"</button>
                 </section>
             })}
-            <Show when=move || token.get().is_some() && success.get().is_none() && pending.get().is_none() && !loading_beer.get() && selected_beer.get().is_none()>
+            <Show when=move || token.get().is_some() && group_request.get().is_none() && success.get().is_none() && pending.get().is_none() && !loading_beer.get() && selected_beer.get().is_none()>
                 <Show when=move || !show_quick_add.get()>
                     <Catalog token=token search=search_query set_search=set_search_query pick=Callback::new(choose) />
                     <button class="add-missing" type="button" on:click=on_show_quick_add>"＋ Legg til eit øl som manglar"</button>
@@ -786,7 +825,7 @@ pub fn RateBeerPage(
 
 
             </Show>
-            <Show when=move || token.get().is_some() && pending.get().is_none() && !loading_beer.get() && selected_beer.get().is_some()>
+            <Show when=move || token.get().is_some() && group_request.get().is_none() && pending.get().is_none() && !loading_beer.get() && selected_beer.get().is_some()>
                 <form class="quick-tasting" on:submit=on_submit>
                 <fieldset disabled=move || submitting.get()>
                     {move || selected_beer.get().map(|beer|view!{

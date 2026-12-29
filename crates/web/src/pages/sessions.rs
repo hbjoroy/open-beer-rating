@@ -1,4 +1,5 @@
 use super::beer_list::{PAGE_SIZE, list_url, page_number, query_encode};
+use crate::components::scan::{PhotoScan, QrCode, Scan, classify, origin};
 use crate::pages::rate_beer::ActiveSession;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
@@ -25,6 +26,19 @@ struct SessionTasting {
     score: i32,
 }
 
+#[derive(Clone, Deserialize)]
+struct Preview {
+    name: String,
+    started_at: String,
+}
+
+fn group_code(text: &str) -> Option<String> {
+    match classify(text, &origin()) {
+        Some(Scan::Group(code)) => Some(code),
+        _ => None,
+    }
+}
+
 #[component]
 pub fn SessionBrowserPage(
     token: ReadSignal<Option<String>>,
@@ -35,16 +49,67 @@ pub fn SessionBrowserPage(
     let page = Memo::new(move |_| page_number(query.with(|q| q.get("page"))));
     let (code, set_code) = signal(query.with_untracked(|q| q.get("code")).unwrap_or_default());
     Effect::new(move |_| {
-        if let Some(code) = query.with(|q| q.get("code")) {
-            set_code.set(code);
-        }
+        set_code.set(query.with(|q| q.get("code")).unwrap_or_default());
     });
     let (name, set_name) = signal(String::new());
     let (description, set_description) = signal(String::new());
     let (pending, set_pending) = signal(false);
     let (error, set_error) = signal(None::<String>);
     let (success, set_success) = signal(None::<String>);
-    let (invitation, set_invitation) = signal(None::<String>);
+    let (invitation, set_invitation) = signal(None::<SessionResponse>);
+    let preview = RwSignal::new(None::<(String, Result<Preview, String>)>);
+    let retry = RwSignal::new(0u32);
+    let generation = RwSignal::new(0u64);
+    let candidate = Memo::new(move |_| group_code(&code.get()));
+    let navigate = leptos_router::hooks::use_navigate();
+    let reset_code = Callback::new(move |()| {
+        set_code.set(String::new());
+        navigate(
+            "/sessions",
+            leptos_router::NavigateOptions {
+                replace: true,
+                ..Default::default()
+            },
+        );
+    });
+    Effect::new(move |_| {
+        let auth = token.get();
+        let value = candidate.get();
+        retry.get();
+        generation.update(|v| *v += 1);
+        let current = generation.get_untracked();
+        preview.set(None);
+        let (Some(auth), Some(value)) = (auth, value) else {
+            return;
+        };
+        leptos::task::spawn_local(async move {
+            let result = post_json::<Preview>(
+                &auth,
+                "/api/tasting-sessions/preview",
+                serde_json::json!({"code":value}),
+            )
+            .await;
+            if generation.try_get_untracked() == Some(current) {
+                preview.set(Some((value, result)));
+            }
+        });
+    });
+    let on_scan = Callback::new(move |raw: String| {
+        if pending.get_untracked() {
+            return;
+        }
+        set_success.set(None);
+        set_invitation.set(None);
+        if let Some(value) = group_code(&raw) {
+            set_error.set(None);
+            set_code.set(value);
+        } else {
+            set_code.set(String::new());
+            set_error.set(Some(
+                "Dette er ikkje ein invitasjon til Open Drinks. Prøv gruppekoden.".into(),
+            ));
+        }
+    });
     let (refresh, set_refresh) = signal(0u32);
     Effect::new(move |_| {
         token.get();
@@ -82,9 +147,10 @@ pub fn SessionBrowserPage(
         let Some(auth) = token.get() else {
             return;
         };
-        let code = code.get().trim().to_uppercase();
-        if code.is_empty() {
-            set_error.set(Some("Enter an invitation code.".into()));
+        let Some((code, Ok(_))) = preview.get_untracked() else {
+            return;
+        };
+        if candidate.get_untracked() != Some(code.clone()) {
             return;
         }
         set_pending.set(true);
@@ -102,15 +168,9 @@ pub fn SessionBrowserPage(
             }
             match result {
                 Ok(session) => {
-                    set_active_session.set(Some(ActiveSession {
-                        id: session.id,
-                        name: session.name.clone(),
-                    }));
-                    set_success.set(Some(format!(
-                        "Joined {}. You can choose this group when saving a tasting.",
-                        session.name
-                    )));
-                    set_invitation.set(Some(session.join_code));
+                    reset_code.run(());
+                    set_success.set(Some(format!("Du er med i {}.", session.name)));
+                    set_invitation.set(Some(session));
                     set_refresh.update(|n| *n += 1);
                 }
                 Err(message) => set_error.set(Some(message)),
@@ -128,7 +188,7 @@ pub fn SessionBrowserPage(
         };
         let name = name.get().trim().to_string();
         if name.is_empty() || name.chars().count() > 200 {
-            set_error.set(Some("Enter a session name of 1 to 200 characters.".into()));
+            set_error.set(Some("Bruk 1 til 200 teikn i gruppenamnet.".into()));
             return;
         }
         let description = description.get();
@@ -142,15 +202,9 @@ pub fn SessionBrowserPage(
             }
             match result {
                 Ok(session) => {
-                    set_active_session.set(Some(ActiveSession {
-                        id: session.id,
-                        name: session.name.clone(),
-                    }));
-                    set_success.set(Some(format!(
-                        "Created {}. Share its invitation to invite participants.",
-                        session.name
-                    )));
-                    set_invitation.set(Some(session.join_code));
+                    reset_code.run(());
+                    set_success.set(Some(format!("Du har oppretta {}.", session.name)));
+                    set_invitation.set(Some(session));
                     set_name.set(String::new());
                     set_description.set(String::new());
                     set_refresh.update(|n| *n += 1);
@@ -161,52 +215,76 @@ pub fn SessionBrowserPage(
         });
     };
     view! {
-        <div class="page sessions">
-            <h2>"Tasting Sessions"</h2>
+        <div class="page journey groups" lang="nn">
+            <h1>"Grupper"</h1>
             {move || if token.get().is_none() {
-                view! { <p class="login-prompt"><a href=format!("/login?next={}", query_encode(&list_url("/sessions", "code", &code.get(), page.get())))>"Log in to create or join a session"</a></p> }.into_any()
+                view! { <p class="login-prompt"><a href=format!("/login?next={}", query_encode(&list_url("/sessions", "code", &code.get(), page.get())))>"Logg inn for å bli med eller opprette ei gruppe"</a></p> }.into_any()
             } else {
                 view! {
-                    {move || active_session.get().map(|session| view! {
-                        <div class="active-session-banner">"Suggested group: "<strong>{session.name}</strong>
-                            <button type="button" on:click=move |_| set_active_session.set(None)>"Use no session"</button>
-                        </div>
-                    })}
                     {move || success.get().map(|message| view! { <p role="status" class="success">{message}</p> })}
-                    {move || error.get().map(|message| view! { <p role="alert" class="error">{message}</p> })}
-                    {move || invitation.get().map(|code| view! { <Invitation code /> })}
-                    <form class="join-session-form" on:submit=on_join>
-                        <h3>"Join with an invitation"</h3>
-                        <label for="session-code">"Invitation code"</label>
-                        <input id="session-code" required prop:value=move || code.get() on:input=move |ev| set_code.set(event_target_value(&ev)) disabled=move || pending.get() />
-                        <button type="submit" disabled=move || pending.get()>"Join session"</button>
+                    {move || invitation.get().map(|session| view! {
+                        <section class="join-box">
+                            <a class="btn-primary" href=format!("/tastings/new?group={}",session.id)>"Registrer i gruppa →"</a>
+                            <a href="/tastings/new">"Registrer i eiga dagbok"</a>
+                            <Invitation code=session.join_code />
+                        </section>
+                    })}
+                    <form class="join-box" on:submit=on_join>
+                        <h2>"Bli med i ei gruppe"</h2>
+                        <label for="session-code">"Kode eller invitasjonslenkje"</label>
+                        <input id="session-code" placeholder="ABC234" autocapitalize="characters" autocomplete="off" spellcheck="false" required maxlength="2048" prop:value=move || code.get() on:input=move |ev| {
+                            set_error.set(None);set_success.set(None);set_invitation.set(None);
+                            let text=event_target_value(&ev);
+                            set_code.set(group_code(&text).unwrap_or(text));
+                        } disabled=move || pending.get() />
+                        {move ||error.get().map(|message|view!{<p role="alert" class="error">{message}</p>})}
+                        {move || if let Some(value)=candidate.get(){
+                            match preview.get().filter(|(key,_)| *key==value){
+                                None=>view!{<p role="status">"Hentar invitasjon …"</p>}.into_any(),
+                                Some((_,Err(e)))=>view!{<p role="alert">{e}</p><button type="button" on:click=move |_|retry.update(|n|*n+=1)>"Prøv igjen"</button>}.into_any(),
+                                Some((_,Ok(info)))=>{
+                                    let date=js_sys::Date::new(&info.started_at.into()).to_locale_string("nn-NO",&wasm_bindgen::JsValue::UNDEFINED);
+                                    view!{
+                                        <div role="status" class="invite-summary"><strong>{info.name}</strong><span>"Starta "{String::from(date)}</span></div>
+                                        <p>"Dei andre kan sjå brukarnamnet ditt. Du vel sjølv kva smakingar du deler med gruppa. Notat er private."</p>
+                                        <button type="submit" class="btn-primary" disabled=move ||pending.get()>"Bli med"</button>
+                                        <button type="button" disabled=move ||pending.get() on:click=move |_|{set_error.set(None);reset_code.run(());}>"Avbryt"</button>
+                                    }.into_any()
+                                }
+                            }
+                        }else{
+                            view!{
+                                <small>{move ||if code.get().is_empty(){"Skriv seks teikn eller skann QR-koden."}else{"Bruk seks bokstavar eller tal, eller lim inn heile lenkja."}}</small>
+                                <PhotoScan on_read=on_scan/>
+                            }.into_any()
+                        }}
                     </form>
-                    <details><summary>"Create a session"</summary>
+                    <details><summary>"Opprett ei gruppe"</summary>
                         <form class="create-session-form" on:submit=on_create>
-                            <label for="session-name">"Session name"</label>
+                            <label for="session-name">"Gruppenamn"</label>
                             <input id="session-name" required maxlength="200" prop:value=move || name.get() on:input=move |ev| set_name.set(event_target_value(&ev)) disabled=move || pending.get() />
-                            <label for="session-description">"Description (optional)"</label>
+                            <label for="session-description">"Om gruppa (valfritt)"</label>
                             <textarea id="session-description" rows="2" prop:value=move || description.get() on:input=move |ev| set_description.set(event_target_value(&ev)) disabled=move || pending.get()></textarea>
-                            <button type="submit" disabled=move || pending.get()>"Create session"</button>
+                            <button type="submit" disabled=move || pending.get()>"Opprett gruppe"</button>
                         </form>
                     </details>
-                    <Show when=move || pending.get()><p role="status">"Saving session..."</p></Show>
-                    <h3>"Your sessions"</h3>
-                    <Suspense fallback=move || view! { <p role="status">"Loading sessions..."</p> }>
+                    <Show when=move || pending.get()><p role="status">"Lagrar …"</p></Show>
+                    <h3>"Dine grupper"</h3>
+                    <Suspense fallback=move || view! { <p role="status">"Hentar grupper …"</p> }>
                         {move || sessions.get().map(|result| match &*result {
                             Ok(list) => {
                                 let has_next = list.len() > PAGE_SIZE;
                                 view! { <div class="session-list">
-                                    {list.is_empty().then(|| view! { <p class="empty">"No sessions on this page. Join with an invitation or create a session."</p> })}
+                                    {list.is_empty().then(|| view! { <p class="empty">"Ingen grupper her enno."</p> })}
                                     {list.iter().take(PAGE_SIZE).cloned().map(|session| view! { <SessionCard session token active_session set_active_session refresh=set_refresh /> }).collect_view()}
-                                    <nav class="pagination" aria-label="Session pages">
-                                        {(page.get() > 1).then(|| view! { <a href=list_url("/sessions", "code", &code.get(), page.get() - 1)>"Previous"</a> })}
-                                        <span>{format!("Page {}", page.get())}</span>
-                                        {has_next.then(|| view! { <a href=list_url("/sessions", "code", &code.get(), page.get() + 1)>"Next"</a> })}
+                                    <nav class="pagination" aria-label="Gruppesider" hidden=page.get()==1 && !has_next>
+                                        {(page.get() > 1).then(|| view! { <a href=list_url("/sessions", "code", &code.get(), page.get() - 1)>"Førre"</a> })}
+                                        <span>{format!("Side {}", page.get())}</span>
+                                        {has_next.then(|| view! { <a href=list_url("/sessions", "code", &code.get(), page.get() + 1)>"Neste"</a> })}
                                     </nav>
                                 </div> }.into_any()
                             },
-                            Err(message) => view! { <div><p role="alert" class="error">{message.clone()}</p><button on:click=move |_| set_refresh.update(|n| *n += 1)>"Retry"</button></div> }.into_any(),
+                            Err(message) => view! { <div><p role="alert" class="error">{message.clone()}</p><button on:click=move |_| set_refresh.update(|n| *n += 1)>"Prøv igjen"</button></div> }.into_any(),
                         })}
                     </Suspense>
                 }.into_any()
@@ -222,7 +300,19 @@ fn Invitation(code: String) -> impl IntoView {
         .and_then(|window| window.location().origin().ok())
         .map(|origin| format!("{origin}{path}"))
         .unwrap_or(path);
-    view! { <p class="session-invitation">"Invitation code: "<strong>{code}</strong>" - "<a href=url.clone()>{url.clone()}</a></p> }
+    let visible = RwSignal::new(false);
+    view! {
+        <button type="button" aria-expanded=move ||visible.get().to_string() on:click=move |_|visible.update(|v|*v=!*v)>
+            {move ||if visible.get(){"Gøym invitasjon"}else{"Vis QR og kode"}}
+        </button>
+        {move ||visible.get().then(||view!{
+            <div class="session-invitation">
+                <QrCode value=url.clone()/>
+                <strong>{code.clone()}</strong>
+                <a href=url.clone()>{url.clone()}</a>
+            </div>
+        })}
+    }
 }
 
 #[component]
@@ -289,9 +379,7 @@ fn SessionCard(
                     }))
                 }
                 Ok(_) => {
-                    set_error.set(Some(
-                        "This session has ended. Choose an active session.".into(),
-                    ));
+                    set_error.set(Some("Gruppa er avslutta. Vel ei aktiv gruppe.".into()));
                     set_active_session.update(|current| {
                         if current.as_ref().is_some_and(|value| value.id == id) {
                             *current = None;
@@ -346,51 +434,52 @@ fn SessionCard(
     view! {
         <article class="session-card" aria-busy=move || pending.get().to_string()>
             <h3>{session.name}</h3>
-            <p class="status-badge">{if session.ended_at.is_none() { "Active" } else { "Ended" }}</p>
+            {session.ended_at.is_none().then(|| view!{<a class="btn-primary" href=format!("/tastings/new?group={}",session.id)>"Registrer i gruppa →"</a>})}
+            <p class="status-badge">{if session.ended_at.is_none() { "Aktiv" } else { "Avslutta" }}</p>
             {session.description.map(|description| view! { <p>{description}</p> })}
             {session.ended_at.is_none().then(|| view! { <Invitation code=session.join_code /> })}
             {move || error.get().map(|message| view! { <p role="alert" class="error">{message}</p> })}
             {session.ended_at.is_none().then(|| view! {
                 <button type="button" disabled=move || pending.get() on:click=on_select>
-                    {move || if active_session.get().is_some_and(|selected| row.with_value(|row| selected.id == row.id)) { "Suggested group" } else { "Suggest this group" }}
+                    {move || if active_session.get().is_some_and(|selected| row.with_value(|row| selected.id == row.id)) { "Vald som forslag" } else { "Foreslå denne gruppa" }}
                 </button>
             })}
             <Show when=move || !creator.get()>
-                <button type="button" disabled=move || pending.get() on:click=move |_| { set_confirm.set(Some("leave".into())); set_error.set(None); }>"Leave session"</button>
+                <button type="button" disabled=move || pending.get() on:click=move |_| { set_confirm.set(Some("leave".into())); set_error.set(None); }>"Forlat gruppa"</button>
             </Show>
             <Show when=move || creator.get() && row.with_value(|row| row.ended_at.is_none())>
-                <button type="button" disabled=move || pending.get() on:click=move |_| { set_confirm.set(Some("end".into())); set_error.set(None); }>"End session"</button>
+                <button type="button" disabled=move || pending.get() on:click=move |_| { set_confirm.set(Some("end".into())); set_error.set(None); }>"Avslutt gruppa"</button>
             </Show>
             <div hidden=move || confirm.get().is_none()>
-                <p>{move || if confirm.get().as_deref() == Some("end") { "End this session for all participants? No more tastings can be added." } else { "Leave this session? It will no longer be available for your new tastings." }}</p>
-                <button type="button" disabled=move || pending.get() on:click=on_confirm>"Confirm"</button>
-                <button type="button" disabled=move || pending.get() on:click=move |_| set_confirm.set(None)>"Cancel"</button>
+                <p>{move || if confirm.get().as_deref() == Some("end") { "Avslutte for alle? Ingen kan dele fleire smakingar i gruppa." } else { "Forlate gruppa? Du kan då ikkje dele nye smakingar her." }}</p>
+                <button type="button" disabled=move || pending.get() on:click=on_confirm>"Stadfest"</button>
+                <button type="button" disabled=move || pending.get() on:click=move |_| set_confirm.set(None)>"Avbryt"</button>
             </div>
-            <Show when=move || pending.get()><p role="status">"Updating session..."</p></Show>
+            <Show when=move || pending.get()><p role="status">"Oppdaterer …"</p></Show>
             <button type="button" aria-expanded=move || show_results.get().to_string() on:click=move |_| set_show_results.update(|show| *show = !*show)>
-                {move || if show_results.get() { "Hide participants and results" } else { "Show participants and results" }}
+                {move || if show_results.get() { "Gøym deltakarar og resultat" } else { "Vis deltakarar og resultat" }}
             </button>
             <Show when=move || show_results.get()>
-                <Suspense fallback=move || view! { <p role="status">"Loading session results..."</p> }>
+                <Suspense fallback=move || view! { <p role="status">"Hentar resultat …"</p> }>
                     {move || results.get().map(|result| match &*result {
                         Ok(Some((detail, tastings, loaded_page))) => {
                             let has_next = tastings.len() > PAGE_SIZE;
                             let loaded_page = *loaded_page;
                             view! { <section class="session-results">
-                                <h4>"Participants"</h4>
-                                <p>{detail.participants.as_ref().map(|participants| participants.iter().map(|participant| participant.username.clone()).collect::<Vec<_>>().join(", ")).filter(|names| !names.is_empty()).unwrap_or_else(|| "Participant details are not available.".into())}</p>
-                                <h4>"Tastings"</h4>
-                                {tastings.is_empty().then(|| view! { <p>"No tastings on this page."</p> })}
-                                <ul>{tastings.iter().take(PAGE_SIZE).map(|tasting| view! { <li><a href=format!("/beers/{}", tasting.beer_id)>{tasting.beer_name.clone().unwrap_or_else(|| "View beer".into())}</a>" - "{format!("{}/10", tasting.score)}</li> }).collect_view()}</ul>
-                                <nav aria-label="Session result pages">
-                                    <button type="button" disabled=loaded_page <= 1 on:click=move |_| set_result_page.set(loaded_page.saturating_sub(1).max(1))>"Previous results"</button>
-                                    <span>{format!("Page {loaded_page}")}</span>
-                                    <button type="button" disabled=!has_next on:click=move |_| set_result_page.set(loaded_page + 1)>"Next results"</button>
+                                <h4>"Deltakarar"</h4>
+                                <p>{detail.participants.as_ref().map(|participants| participants.iter().map(|participant| participant.username.clone()).collect::<Vec<_>>().join(", ")).filter(|names| !names.is_empty()).unwrap_or_else(|| "Deltakarlista er ikkje tilgjengeleg.".into())}</p>
+                                <h4>"Smakingar"</h4>
+                                {tastings.is_empty().then(|| view! { <p>"Ingen smakingar her enno."</p> })}
+                                <ul>{tastings.iter().take(PAGE_SIZE).map(|tasting| view! { <li><a href=format!("/beers/{}", tasting.beer_id)>{tasting.beer_name.clone().unwrap_or_else(|| "Sjå ølet".into())}</a>" - "{format!("{}/10", tasting.score)}</li> }).collect_view()}</ul>
+                                <nav aria-label="Resultatsider">
+                                    <button type="button" disabled=loaded_page <= 1 on:click=move |_| set_result_page.set(loaded_page.saturating_sub(1).max(1))>"Førre"</button>
+                                    <span>{format!("Side {loaded_page}")}</span>
+                                    <button type="button" disabled=!has_next on:click=move |_| set_result_page.set(loaded_page + 1)>"Neste"</button>
                                 </nav>
                             </section> }.into_any()
                         },
                         Ok(None) => ().into_any(),
-                        Err(message) => view! { <div><p role="alert" class="error">{message.clone()}</p><button on:click=move |_| set_result_refresh.update(|n| *n += 1)>"Retry results"</button></div> }.into_any(),
+                        Err(message) => view! { <div><p role="alert" class="error">{message.clone()}</p><button on:click=move |_| set_result_refresh.update(|n| *n += 1)>"Prøv igjen"</button></div> }.into_any(),
                     })}
                 </Suspense>
             </Show>
@@ -412,7 +501,7 @@ async fn checked(
     response: Result<gloo_net::http::Response, gloo_net::Error>,
 ) -> Result<gloo_net::http::Response, String> {
     let response =
-        response.map_err(|_| "Could not reach the server. Please try again.".to_string())?;
+        response.map_err(|_| "Fekk ikkje kontakt med tenaren. Prøv igjen.".to_string())?;
     if response.ok() {
         return Ok(response);
     }
@@ -422,7 +511,7 @@ async fn checked(
         .unwrap_or_default();
     Err(data["error"]
         .as_str()
-        .unwrap_or("The session request failed. Please try again.")
+        .unwrap_or("Førespurnaden feila. Prøv igjen.")
         .to_string())
 }
 async fn get_json<T: DeserializeOwned>(token: &str, url: &str) -> Result<T, String> {
@@ -435,7 +524,7 @@ async fn get_json<T: DeserializeOwned>(token: &str, url: &str) -> Result<T, Stri
     .await?
     .json()
     .await
-    .map_err(|_| "Could not read the session response.".into())
+    .map_err(|_| "Fekk ikkje lese svaret.".into())
 }
 async fn post_json<T: DeserializeOwned>(
     token: &str,
@@ -453,7 +542,7 @@ async fn post_json<T: DeserializeOwned>(
     .await?
     .json()
     .await
-    .map_err(|_| "Could not read the session response.".into())
+    .map_err(|_| "Fekk ikkje lese svaret.".into())
 }
 async fn post_empty(token: &str, url: &str) -> Result<(), String> {
     checked(

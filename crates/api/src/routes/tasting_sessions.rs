@@ -89,7 +89,9 @@ pub async fn create_session(
     .await?;
 
     // Auto-join the creator
-    db::tasting_sessions::join_session(&state.pool, row.id, auth.user_id).await?;
+    if !db::tasting_sessions::join_session(&state.pool, row.id, auth.user_id).await? {
+        return Err(ApiError::Validation("Gruppa er avslutta.".into()));
+    }
 
     Ok((
         axum::http::StatusCode::CREATED,
@@ -164,7 +166,7 @@ pub async fn join_session(
         .ok_or_else(|| ApiError::NotFound("Session not found".into()))?;
 
     if session.ended_at.is_some() {
-        return Err(ApiError::Validation("Session has already ended".into()));
+        return Err(ApiError::Validation("Gruppa er avslutta.".into()));
     }
 
     // Non-public sessions require being the creator or already a participant (or using join code)
@@ -172,8 +174,37 @@ pub async fn join_session(
         return Err(ApiError::NotFound("Session not found".into()));
     }
 
-    db::tasting_sessions::join_session(&state.pool, id, auth.user_id).await?;
+    if !db::tasting_sessions::join_session(&state.pool, id, auth.user_id).await? {
+        return Err(ApiError::Validation("Gruppa er avslutta.".into()));
+    }
     Ok(axum::http::StatusCode::OK)
+}
+
+#[derive(Serialize)]
+pub struct InvitationPreview {
+    name: String,
+    started_at: DateTime<Utc>,
+}
+
+/// Preview deliberately omits IDs, participants, results, description and venue.
+pub async fn preview_invitation(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Json(req): Json<JoinByCodeRequest>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let invalid = || ApiError::NotFound("Fann inga aktiv gruppe med denne koden.".into());
+    let code = open_tappd_domain::codes::invitation(&req.code).ok_or_else(invalid)?;
+    let session = db::tasting_sessions::get_session_by_code(&state.pool, &code)
+        .await?
+        .filter(|s| s.ended_at.is_none())
+        .ok_or_else(invalid)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(InvitationPreview {
+            name: session.name,
+            started_at: session.started_at,
+        }),
+    ))
 }
 
 /// POST /api/tasting-sessions/join — join by code
@@ -182,16 +213,19 @@ pub async fn join_session_by_code(
     auth: AuthUser,
     Json(req): Json<JoinByCodeRequest>,
 ) -> Result<Json<SessionResponse>, ApiError> {
-    let code = req.code.trim().to_uppercase();
+    let code = open_tappd_domain::codes::invitation(&req.code)
+        .ok_or_else(|| ApiError::NotFound("Ugyldig gruppekode.".into()))?;
     let session = db::tasting_sessions::get_session_by_code(&state.pool, &code)
         .await?
-        .ok_or_else(|| ApiError::NotFound("Invalid join code".into()))?;
+        .ok_or_else(|| ApiError::NotFound("Ugyldig gruppekode.".into()))?;
 
     if session.ended_at.is_some() {
-        return Err(ApiError::Validation("Session has already ended".into()));
+        return Err(ApiError::Validation("Gruppa er avslutta.".into()));
     }
 
-    db::tasting_sessions::join_session(&state.pool, session.id, auth.user_id).await?;
+    if !db::tasting_sessions::join_session(&state.pool, session.id, auth.user_id).await? {
+        return Err(ApiError::Validation("Gruppa er avslutta.".into()));
+    }
 
     Ok(Json(session_to_response(session, None, auth.user_id)))
 }

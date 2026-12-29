@@ -63,6 +63,9 @@ pub fn create_router(state: state::AppState) -> Router {
             .layer(axum::extract::DefaultBodyLimit::max(routes::tasting_photos::MAX_UPLOAD_BYTES)))
         .route("/api/tastings/{id}/photo/{variant}", get(routes::tasting_photos::get_photo))
         .route("/api/beers/{id}/tastings", get(routes::tastings::get_beer_tastings))
+        .route("/api/products/lookup", post(routes::beers::lookup_product))
+        .route("/api/beers/{id}/gtins", put(routes::beers::link_product))
+        .route("/api/tasting-sessions/preview", post(routes::tasting_sessions::preview_invitation))
         // Tasting Sessions
         .route("/api/tasting-sessions", post(routes::tasting_sessions::create_session))
         .route("/api/tasting-sessions", get(routes::tasting_sessions::list_sessions))

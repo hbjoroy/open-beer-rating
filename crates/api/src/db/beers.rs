@@ -91,3 +91,30 @@ pub async fn get_beer(pool: &PgPool, id: Uuid) -> Result<Option<BeerRow>, sqlx::
     .fetch_optional(pool)
     .await
 }
+
+pub async fn by_gtin(pool: &PgPool, gtin: &str) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT beer_id FROM beer_gtins WHERE gtin=$1")
+        .bind(gtin)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn by_untappd_id(pool: &PgPool, id: i64) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM beers WHERE untappd_id=$1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn link_product(pool: &PgPool, beer: Uuid, gtin: &str) -> Result<bool, sqlx::Error> {
+    // A second contributor can confirm a mapping, but cannot overwrite it.
+    let result = sqlx::query(
+        "INSERT INTO beer_gtins(gtin,beer_id) VALUES ($1,$2)
+        ON CONFLICT (gtin) DO NOTHING",
+    )
+    .bind(gtin)
+    .bind(beer)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1 || by_gtin(pool, gtin).await? == Some(beer))
+}
