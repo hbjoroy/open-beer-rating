@@ -13,6 +13,8 @@ struct BeerDetail {
     total_tastings: i64,
     brewery_city: Option<String>,
     brewery_country: Option<String>,
+    #[serde(default)]
+    product_sources: Vec<open_tappd_domain::codes::Source>,
 }
 
 impl BeerDetail {
@@ -99,6 +101,7 @@ pub fn BeerDetailPage(beer_id: String, token: ReadSignal<Option<String>>) -> imp
                                 <span class="eyebrow">{row.origin()}</span>
                                 <h1>{beer.name.clone()}</h1>
                                 <p>{beer.description()}</p>
+                                {row.product_sources.iter().copied().map(super::product_scan::credit).collect_view()}
                             </article>
                             {move || if let Some(auth)=token.get(){
                                 view!{

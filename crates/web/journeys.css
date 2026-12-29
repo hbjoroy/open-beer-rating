@@ -303,3 +303,24 @@ body { background: var(--bg); }
 .beer-rows li:has(.link-code) { flex-wrap: wrap; padding-bottom: .5rem; }
 .beer-rows li:has(.link-code) .beer-hit { flex-basis: 70%; }
 .journey .beer-rows button.link-code { color: var(--accent); width: 100%; }
+
+.scan-controls { min-width: 0; border: 0; padding: 0; margin: 0; }
+.discovery {
+    display: grid;
+    gap: .45rem;
+    grid-template-columns: minmax(0, 1fr);
+    background: var(--bg-card);
+    padding: .6rem 1rem;
+    border: 1px solid #46546a;
+    border-radius: 16px;
+}
+.discovery .result-heading { flex-wrap: wrap; }
+.discovery .btn-text { color: var(--accent); min-height: 44px; padding-inline: .5rem; }
+.discovery strong { font: bold 1.4rem/1.25 var(--display); }
+.discovery small, .discovery p { color: var(--text-muted); line-height: 1.4; }
+.discovery-options { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.discovery-options details { min-width: 0; }
+.discovery-options details[open] { flex: 1 0 100%; }
+.discovery-options summary { min-height: 44px; padding-block: .7rem; cursor: pointer; color: var(--accent); }
+.discovery .scanner { padding-bottom: .5rem; }
+.discovery .scanner input { margin-top: .3rem; background: var(--bg); }

@@ -31,6 +31,9 @@ Existing beer rating apps are closed-source and centralized. Your drinking data 
 
 ## Features
 
+Signed-in users can look up unknown barcodes with Open Food Facts and
+Kassalapp. See [setup, production steps and verification](docs/STREKKODAR.md).
+
 Shared catalog/import update (2026-10-29): signed-in users share venues, and
 Untappd JSON imports are available under My Profile with preview and source-ID
 deduplication. See [migration and import notes](docs/BACKEND_MIGRATION.md).

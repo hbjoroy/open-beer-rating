@@ -14,6 +14,7 @@ static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn app(pool: PgPool) -> Router {
     open_tappd_api::create_router(open_tappd_api::state::AppState {
+        products: None,
         pool,
         identity: None,
         email_recovery: None,

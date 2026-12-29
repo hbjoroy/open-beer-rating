@@ -39,6 +39,7 @@ async fn test_app(pool: PgPool) -> axum::Router {
     ));
 
     let state = open_tappd_api::state::AppState {
+        products: None,
         identity: None,
         email_recovery: None,
         pool,

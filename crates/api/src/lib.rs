@@ -1,3 +1,4 @@
+pub mod products;
 pub mod untappd;
 pub mod identity;
 pub mod email_recovery;
@@ -63,6 +64,8 @@ pub fn create_router(state: state::AppState) -> Router {
             .layer(axum::extract::DefaultBodyLimit::max(routes::tasting_photos::MAX_UPLOAD_BYTES)))
         .route("/api/tastings/{id}/photo/{variant}", get(routes::tasting_photos::get_photo))
         .route("/api/beers/{id}/tastings", get(routes::tastings::get_beer_tastings))
+        .route("/api/products/discover", post(routes::beers::discover_product))
+        .route("/api/products/create", post(routes::beers::create_product))
         .route("/api/products/lookup", post(routes::beers::lookup_product))
         .route("/api/beers/{id}/gtins", put(routes::beers::link_product))
         .route("/api/tasting-sessions/preview", post(routes::tasting_sessions::preview_invitation))

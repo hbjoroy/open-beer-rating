@@ -4,6 +4,7 @@ use open_tappd_webauthn::WebAuthn;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub products: Option<Arc<crate::products::Sources>>,
     pub pool: PgPool,
     pub identity: Option<crate::identity::IdentityConfig>,
     pub email_recovery: Option<crate::email_recovery::RecoveryConfig>,

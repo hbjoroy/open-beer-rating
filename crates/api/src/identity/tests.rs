@@ -70,6 +70,7 @@ fn signed_identity_requires_exact_issuer_audience_nonce_expiry_and_key() {
 
 fn state(pool: sqlx::PgPool) -> AppState {
     AppState {
+        products: None,
         email_recovery: None,
         pool,
         encryption_key: [42; 32],

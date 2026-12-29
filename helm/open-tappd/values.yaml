@@ -24,6 +24,11 @@ app:
   # Server
   port: 3000
 
+# -- External barcode lookups. The API still works without a Kassalapp key.
+products:
+  openFoodFactsMode: live
+  kassalappSecret: open-drink-kassalapp
+
 # -- Secrets (auto-generated if not provided)
 secrets:
   # Base64-encoded 32-byte encryption key for field-level encryption.

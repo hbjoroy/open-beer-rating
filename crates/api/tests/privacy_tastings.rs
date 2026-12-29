@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 fn app(pool: PgPool) -> Router {
     open_tappd_api::create_router(open_tappd_api::state::AppState {
+        products: None,
         identity: None,
         email_recovery: None,
         pool,
@@ -1687,4 +1688,93 @@ async fn product_lookup_uses_shared_catalog_without_overwriting_links(pool: PgPo
             .unwrap(),
         2
     );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires dedicated PostgreSQL test server"]
+async fn scanned_creation_is_explicit_and_atomic(pool: PgPool) {
+    let app = app(pool.clone());
+    let (_, token, _) = user(&app, "scan_creator").await;
+    let lookup = "/api/products/discover";
+    let create = "/api/products/create";
+    let scan = json!({"gtin":"7030019532011"});
+    assert_eq!(
+        request(&app, "POST", lookup, None, scan.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(&app, "POST", lookup, Some(&token), json!({"gtin":"wrong"}))
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (_, response) = request(&app, "POST", lookup, Some(&token), scan.clone()).await;
+    assert_eq!(response["hints"], json!([]));
+    let data = json!({"gtin":"7030019532011","name":"Hansa Pilsner","brewery":"Hansa","abv":4.7,"source":"kassalapp"});
+    assert_eq!(
+        request(&app, "POST", create, None, data.clone()).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (first, second) = tokio::join!(
+        request(&app, "POST", create, Some(&token), data.clone()),
+        request(&app, "POST", create, Some(&token), data.clone())
+    );
+    assert!(matches!(
+        (first.0, second.0),
+        (StatusCode::CREATED, StatusCode::CONFLICT) | (StatusCode::CONFLICT, StatusCode::CREATED)
+    ));
+    let (_, found) = request(&app, "POST", lookup, Some(&token), scan).await;
+    assert_eq!(found["known"]["name"], "Hansa Pilsner");
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT source FROM beer_gtins")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "manual"
+    );
+    let mut other = data.clone();
+    other["brewery"] = json!("Other");
+    assert_eq!(
+        request(&app, "POST", create, Some(&token), other).await.0,
+        StatusCode::CONFLICT
+    );
+    let mut dupe = data.clone();
+    dupe["gtin"] = json!("96385074");
+    dupe["name"] = json!(" hansa  PILSNER ");
+    assert_eq!(
+        request(&app, "POST", create, Some(&token), dupe).await.0,
+        StatusCode::CONFLICT
+    );
+    let mut variant = data;
+    variant["gtin"] = json!("96385074");
+    variant["name"] = json!("Hansa");
+    variant["style"] = json!("Pilsner");
+    assert_eq!(
+        request(&app, "POST", create, Some(&token), variant).await.0,
+        StatusCode::CONFLICT
+    );
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM breweries),(SELECT count(*) FROM beers),(SELECT count(*) FROM beer_gtins)").fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (1, 1, 1));
+    let hint = open_tappd_domain::codes::ProductHint {
+        name: "Hansa Pilsner".into(),
+        brand: Some("Hansa".into()),
+        abv: Some(4.7),
+        style: Some("Pilsner".into()),
+        source: open_tappd_domain::codes::Source::Kassalapp,
+    };
+    sqlx::query("INSERT INTO beers(name,style,brewery_id) SELECT 'Hansa Sommerøl','Pilsner',id FROM breweries")
+        .execute(&pool).await.unwrap();
+    let found = open_tappd_api::db::beers::candidates(&pool, &hint)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "Hansa Pilsner");
+    let id = found[0].id;
+    sqlx::query("UPDATE beer_gtins SET source='open_food_facts' WHERE beer_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, detail) = request(&app, "GET", &format!("/api/beers/{id}"), None, Value::Null).await;
+    assert_eq!(detail["product_sources"], json!(["open_food_facts"]));
 }

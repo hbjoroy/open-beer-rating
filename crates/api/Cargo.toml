@@ -30,6 +30,7 @@ hmac = "0.12"
 sha2 = "0.10"
 open-tappd-webauthn = { path = "../webauthn" }
 url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Exact pin: upload preflight guards are reviewed against this decoder's internals.
 heic-rs = { version = "=0.1.4", default-features = false, features = ["std"] }

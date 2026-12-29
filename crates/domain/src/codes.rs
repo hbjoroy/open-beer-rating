@@ -6,6 +6,35 @@ pub enum Product {
     Gtin(String),
 }
 
+/// A product hint is never itself a catalog identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    #[default]
+    Manual,
+    OpenFoodFacts,
+    Kassalapp,
+}
+
+impl Source {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::OpenFoodFacts => "open_food_facts",
+            Self::Kassalapp => "kassalapp",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProductHint {
+    pub source: Source,
+    pub name: String,
+    pub brand: Option<String>,
+    pub abv: Option<f64>,
+    pub style: Option<String>,
+}
+
 /// One representation for equivalent UPC-A, EAN and zero-padded GTIN codes.
 pub fn gtin(input: &str) -> Option<String> {
     let digits = compact(input);
@@ -22,6 +51,16 @@ pub fn gtin(input: &str) -> Option<String> {
         .map(|(b, weight)| u32::from(b - b'0') * weight)
         .sum();
     sum.is_multiple_of(10).then(|| format!("{digits:0>14}"))
+}
+
+/// Render a validated GTIN-14 in the usual EAN-8 or EAN-13 notation where possible.
+pub fn retail_code(code: &str) -> &str {
+    if code.len() != 14 {
+        return code;
+    }
+    code.strip_prefix("000000")
+        .or_else(|| code.strip_prefix('0'))
+        .unwrap_or(code)
 }
 
 pub fn invitation(input: &str) -> Option<String> {

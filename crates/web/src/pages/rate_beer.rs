@@ -736,8 +736,7 @@ pub fn RateBeerPage(
             })}
             <Show when=move || token.get().is_some() && group_request.get().is_none() && success.get().is_none() && pending.get().is_none() && !loading_beer.get() && selected_beer.get().is_none()>
                 <Show when=move || !show_quick_add.get()>
-                    <Catalog token=token search=search_query set_search=set_search_query pick=Callback::new(choose) />
-                    <button class="add-missing" type="button" on:click=on_show_quick_add>"＋ Legg til eit øl som manglar"</button>
+                    <Catalog token=token search=search_query set_search=set_search_query pick=Callback::new(choose) add_missing=Callback::new(on_show_quick_add) />
                 </Show>
                 // Inline quick-add beer form
                 {move || show_quick_add.get().then(|| view! {

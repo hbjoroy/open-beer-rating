@@ -47,6 +47,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Database connected");
 
     let state = AppState {
+        products: open_tappd_api::products::Sources::from_env().map(Arc::new),
         identity: open_tappd_api::identity::IdentityConfig::from_env()?,
         email_recovery: open_tappd_api::email_recovery::RecoveryConfig::from_env()?,
         pool,

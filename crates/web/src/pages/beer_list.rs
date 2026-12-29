@@ -130,6 +130,7 @@ pub(super) fn Catalog(
     search: ReadSignal<String>,
     set_search: WriteSignal<String>,
     #[prop(optional)] pick: Option<Callback<Beer>>,
+    #[prop(optional)] add_missing: Option<Callback<()>>,
 ) -> impl IntoView {
     let query = use_query_map();
     let location = leptos_router::hooks::use_location();
@@ -188,7 +189,11 @@ pub(super) fn Catalog(
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
             <input type="search" aria-label="Søk etter øl, bryggeri eller stil" placeholder="Øl, bryggeri eller stil" maxlength="200"
                 prop:value=move || search.get() on:input=move |ev| {
-                    if matches!(state.get_untracked(),Lookup::Match(_)|Lookup::Message(_)) {state.set(Lookup::Idle);}
+                    match state.get_untracked() {
+                        Lookup::Match(_)|Lookup::Message(_)=>state.set(Lookup::Idle),
+                        Lookup::Unknown(mut info) if !info.manual=>{info.manual=true;state.set(Lookup::Unknown(info));}
+                        _=>{}
+                    }
                     input(event_target_value(&ev),1);
                 } />
         </div>
@@ -199,6 +204,12 @@ pub(super) fn Catalog(
         {move ||match state.get(){
             Lookup::Match(beer)=>view!{<BeerRows beers=vec![beer] token pick q=search.get_untracked() number=untrack(page) state/>}.into_any(),
             Lookup::Busy=>().into_any(),
+            Lookup::Unknown(info) if !info.manual=>{
+                let beers=info.result.candidates;
+                if beers.is_empty(){().into_any()}else{
+                    view!{<BeerRows beers token pick q=search.get_untracked() number=untrack(page) state/>}.into_any()
+                }
+            }
             _=>match results.get() {
             None => view!{<p role="status">"Søkjer …"</p>}.into_any(),
             Some(Err(message)) => view!{<p role="alert">{message}</p><button on:click=move |_| refresh.update(|n|*n+=1)>"Prøv igjen"</button>}.into_any(),
@@ -210,7 +221,7 @@ pub(super) fn Catalog(
                 let title = if beers.is_empty() {"Ingen treff"} else if !q.is_empty() {"Søkjetreff"} else if pick.is_some() {"Vel øl"} else {"Øl i katalogen"};
                 view!{
                     <div class="result-heading"><h2 role="status">{title}</h2>
-                        {(pick.is_none() && token.get().is_some()).then(||view!{<a href="/beers/new">"Legg til øl"</a>})}
+                        {(pick.is_none() && token.get().is_some() && !matches!(state.get(),Lookup::Unknown(_))).then(||view!{<a href="/beers/new">"Legg til øl"</a>})}
                     </div>
                     {if beers.is_empty() {view!{<p>"Prøv ein del av namnet eller søk på bryggeriet."</p>}.into_any()} else {
                         view!{<BeerRows beers=beers token=token pick=pick q=q number=number state/>}.into_any()
@@ -225,6 +236,11 @@ pub(super) fn Catalog(
                 }.into_any()
             }
         }}}
+        {add_missing.map(|add| view!{
+            <Show when=move ||matches!(state.get(), Lookup::Idle | Lookup::Message(_))>
+                <button class="add-missing" type="button" on:click=move |_|add.run(())>"＋ Legg til eit øl som manglar"</button>
+            </Show>
+        })}
     }
 }
 

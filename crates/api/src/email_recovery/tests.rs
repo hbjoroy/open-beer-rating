@@ -13,6 +13,7 @@ use tower::ServiceExt;
 
 fn state(pool: sqlx::PgPool, port: u16) -> AppState {
     AppState {
+        products: None,
         pool,
         identity: None,
         encryption_key: [42; 32],

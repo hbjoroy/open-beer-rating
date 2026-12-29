@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use open_tappd_domain::codes::Product;
+use open_tappd_domain::codes::{Product, ProductHint, Source};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -44,6 +44,7 @@ pub struct BeerDetailResponse {
     pub total_tastings: i64,
     pub brewery_city: Option<String>,
     pub brewery_country: Option<String>,
+    pub product_sources: Vec<Source>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +143,7 @@ pub async fn get_beer(
         total_tastings: db::tastings::count_beer_tastings(&state.pool, id).await?,
         brewery_city: beer.brewery_city,
         brewery_country: beer.brewery_country,
+        product_sources: db::beers::product_sources(&state.pool, id).await?,
     }))
 }
 
@@ -171,6 +173,8 @@ pub async fn lookup_product(
 #[derive(Deserialize)]
 pub struct LinkProduct {
     gtin: String,
+    #[serde(default)]
+    source: Source,
 }
 
 pub async fn link_product(
@@ -183,7 +187,7 @@ pub async fn link_product(
     db::beers::get_beer(&state.pool, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("Fann ikkje ølet".into()))?;
-    if !db::beers::link_product(&state.pool, id, &gtin).await? {
+    if !db::beers::link_product(&state.pool, id, &gtin, origin(&state, &gtin, req.source)).await? {
         return Err(ApiError::Conflict(
             "Strekkoden er allereie knytt til eit anna øl.".into(),
         ));
@@ -203,4 +207,99 @@ impl From<db::beers::BeerRow> for BeerResponse {
             description: beer.description,
         }
     }
+}
+
+#[derive(Serialize)]
+struct Discovery {
+    known: Option<BeerResponse>,
+    hints: Vec<ProductHint>,
+    candidates: Vec<BeerResponse>,
+    unavailable: bool,
+}
+
+fn origin(state: &AppState, code: &str, requested: Source) -> Source {
+    if let Some(sources) = &state.products
+        && sources.has_hint(code, requested)
+    {
+        requested
+    } else {
+        Source::Manual
+    }
+}
+
+/// Authenticated scans may consult providers. The public local lookup stays
+/// backward compatible, never consumes a quota or shares a scanned code.
+pub async fn discover_product(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<LinkProduct>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let code = validated_gtin(&req.gtin)?;
+    let mut result = Discovery {
+        known: None,
+        hints: vec![],
+        candidates: vec![],
+        unavailable: false,
+    };
+    if let Some(id) = db::beers::by_gtin(&state.pool, &code).await? {
+        result.known = db::beers::get_beer(&state.pool, id)
+            .await?
+            .map(BeerResponse::from);
+    } else if let Some(sources) = &state.products {
+        let suggestions = sources.suggest(&code, auth.user_id).await;
+        result.unavailable = suggestions.unavailable;
+        result.hints = suggestions.hints;
+        for hint in &result.hints {
+            for row in db::beers::candidates(&state.pool, hint).await? {
+                if !result.candidates.iter().any(|b| b.id == row.id) {
+                    result.candidates.push(row.into());
+                }
+            }
+        }
+    }
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(result),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct NewProduct {
+    gtin: String,
+    source: Source,
+    name: String,
+    brewery: String,
+    style: Option<String>,
+    abv: Option<f64>,
+}
+
+pub async fn create_product(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Json(req): Json<NewProduct>,
+) -> Result<(axum::http::StatusCode, Json<BeerResponse>), ApiError> {
+    let code = validated_gtin(&req.gtin)?;
+    let name = req.name.trim();
+    let brewery = req.brewery.trim();
+    let style = req
+        .style
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if [name, brewery]
+        .iter()
+        .any(|s| s.is_empty() || s.len() > 200)
+        || style.is_some_and(|s| s.len() > 100)
+    {
+        return Err(ApiError::Validation(
+            "Sjekk ølnamn, bryggeri og stil.".into(),
+        ));
+    }
+    if let Some(abv) = req.abv {
+        validation::validate_abv(abv)?;
+    }
+    let source = origin(&state, &code, req.source);
+    let row = db::beers::create_product(&state.pool, &code, source, name, brewery, style, req.abv)
+        .await?;
+    Ok((axum::http::StatusCode::CREATED, Json(row.into())))
 }

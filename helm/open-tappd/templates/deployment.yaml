@@ -83,6 +83,16 @@ spec:
               containerPort: {{ .Values.app.port }}
               protocol: TCP
           env:
+            - name: OPENFOODFACTS_MODE
+              value: {{ .Values.products.openFoodFactsMode | quote }}
+            {{- with .Values.products.kassalappSecret }}
+            - name: KASSALAPP_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: api-key
+                  optional: true
+            {{- end }}
             {{- if .Values.emailRecovery.enabled }}
             - name: EMAIL_RECOVERY_UNTIL
               value: {{ required "emailRecovery.until is required" .Values.emailRecovery.until | quote }}

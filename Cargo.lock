@@ -2436,6 +2436,7 @@ dependencies = [
  "open-tappd-domain",
  "open-tappd-webauthn",
  "openidconnect",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
